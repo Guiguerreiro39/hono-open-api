@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.2.0](https://github.com/Guiguerreiro39/hono-open-api/compare/v1.1.0...v1.2.0) (2026-12-20)
+
+
+### Features
+
+* add port-free OpenAPI 3.1 contract dump and CI verification ([26431d0](https://github.com/Guiguerreiro39/hono-open-api/commit/26431d0697da79c522542daa9313bfbce2138efc))
+* **db:** cut over persistence to PostgreSQL 17 and lazy PGlite ([40844b6](https://github.com/Guiguerreiro39/hono-open-api/commit/40844b65d0f232f7f51c5b13d21677b46b29b4cc))
+* **deploy:** add conditional admin seeding and opt-in Coolify deploy pipeline ([342cf7d](https://github.com/Guiguerreiro39/hono-open-api/commit/342cf7dc916e078a860d245aa14890815a36df8e))
+* PostgreSQL 17 + PGlite cutover, Contract Dump, Coolify deploy, and Verification Harness ([33bcd5b](https://github.com/Guiguerreiro39/hono-open-api/commit/33bcd5bd83caf0df939b911a0026a49d3570c070))
+* **verify:** add scripted runtime Verification Harness skill ([daee084](https://github.com/Guiguerreiro39/hono-open-api/commit/daee08422b252468b8f2cfb88e389362ce140baa))
+
+
+### Bug Fixes
+
+* resolve code review findings across deploy workflow, harness, db client, and cli helpers ([83fff2f](https://github.com/Guiguerreiro39/hono-open-api/commit/83fff2f28f9373692c10184b398e3c0aaef36465))
+
 ## [1.1.0](https://github.com/Guiguerreiro39/hono-open-api/compare/v1.0.0...v1.1.0) (2026-11-17)
 
 
