@@ -29,6 +29,9 @@ LAUNCHED_PID=""
 LAUNCHED_PGID=""
 LAUNCHED_PG_CONTAINER=""
 LAUNCHED_SERVER_LOG=""
+ACTIVE_SSE_PID=""
+ACTIVE_SSE_ERR=""
+READY_PROBE_CODE=""
 
 log_info() {
   printf '[verify] %s\n' "$*"
@@ -175,15 +178,112 @@ load_state() {
   . "$STATE_FILE"
 }
 
+tail_log_if_nonempty() {
+  local label="$1"
+  local log_file="$2"
+  if [ -n "$log_file" ] && [ -s "$log_file" ]; then
+    log_err "--- Last 60 lines of ${label} (${log_file}) ---"
+    tail -n 60 "$log_file" >&2 || true
+    log_err "--- End of ${label} ---"
+  fi
+}
+
+cleanup_active_sse() {
+  if [ -n "$ACTIVE_SSE_PID" ]; then
+    kill -TERM "$ACTIVE_SSE_PID" 2>/dev/null || true
+    wait "$ACTIVE_SSE_PID" 2>/dev/null || true
+    ACTIVE_SSE_PID=""
+  fi
+  if [ -n "$ACTIVE_SSE_ERR" ]; then
+    rm -f "$ACTIVE_SSE_ERR"
+    ACTIVE_SSE_ERR=""
+  fi
+}
+
+run_in_verify_env() {
+  local db_url="$1"
+  local storage_dir="$2"
+  local auth_secret="$3"
+  shift 3
+  (
+    cd "$REPO_ROOT"
+    NODE_ENV=development \
+    PORT="${VERIFY_PORT}" \
+    DATABASE_URL="${db_url}" \
+    BETTER_AUTH_URL="${VERIFY_BASE_URL}" \
+    BETTER_AUTH_SECRET="${auth_secret}" \
+    STORAGE_DRIVER=local \
+    STORAGE_LOCAL_DIR="${storage_dir}" \
+    REDIS_URL="" \
+    S3_BUCKET="" \
+    METRICS_TOKEN="" \
+    LOG_LEVEL=info \
+    "$@"
+  )
+}
+
+probe_ready() {
+  local timeout_sec="${1:-2}"
+  local ready_raw
+  ready_raw="$(curl -sS --max-time "$timeout_sec" -w '\n%{http_code}' "${VERIFY_BASE_URL}/ready" 2>/dev/null || true)"
+  if [ -z "$ready_raw" ]; then
+    READY_PROBE_CODE=""
+    return 1
+  fi
+
+  READY_PROBE_CODE="$(printf '%s\n' "$ready_raw" | tail -n 1)"
+  local ready_json
+  ready_json="$(printf '%s\n' "$ready_raw" | sed '$d')"
+
+  [ "$READY_PROBE_CODE" = "200" ] && "${VERIFY_NODE_BIN}" -e '
+const d = JSON.parse(process.argv[1]);
+process.exit(d.status === "ok" && d.checks && d.checks.db && d.checks.db.status === "ok" ? 0 : 1);
+' "$ready_json" >/dev/null 2>&1
+}
+
+read_json_field() {
+  local file_path="$1"
+  local field_path="$2"
+  "${VERIFY_NODE_BIN}" -e '
+const fs = require("node:fs");
+let cur = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+for (const part of process.argv[2].split(".")) {
+  if (cur == null || typeof cur !== "object" || !(part in cur)) {
+    process.exit(1);
+  }
+  cur = cur[part];
+}
+if (cur == null) {
+  process.exit(1);
+}
+process.stdout.write(String(cur));
+' "$file_path" "$field_path"
+}
+
+record_feature_pass() {
+  local feature="$1"
+  local checks="$2"
+  local fdir="$3"
+  "${VERIFY_NODE_BIN}" -e '
+const fs = require("node:fs");
+fs.writeFileSync(process.argv[1], JSON.stringify({
+  feature: process.argv[2],
+  status: "PASS",
+  checks: Number(process.argv[3]),
+  timestamp: process.argv[4],
+}, null, 2) + "\n", "utf8");
+' "${fdir}/result.json" "$feature" "$checks" "$(utc_timestamp)"
+  append_summary "$EVIDENCE_DIR" "$feature" "PASS" "$checks" "$fdir"
+  log_info "PASS ${feature} (${checks} checks) -> ${fdir}"
+}
+
 on_launch_exit() {
   local exit_code="$?"
   if [ "$LAUNCH_IN_PROGRESS" -eq 1 ]; then
     log_err "Launch failed (exit ${exit_code}); cleaning up verification resources"
-    if [ -n "$LAUNCHED_SERVER_LOG" ] && [ -f "$LAUNCHED_SERVER_LOG" ]; then
-      log_err "--- Last 60 lines of ${LAUNCHED_SERVER_LOG} ---"
-      tail -n 60 "$LAUNCHED_SERVER_LOG" >&2 || true
-      log_err "--- End of server log ---"
-    fi
+    tail_log_if_nonempty "migrate log" "${VERIFY_STATE_DIR}/migrate.log"
+    tail_log_if_nonempty "seed log" "${VERIFY_STATE_DIR}/seed.log"
+    tail_log_if_nonempty "server log" "${LAUNCHED_SERVER_LOG}"
     if [ -n "$LAUNCHED_PGID" ] || [ -n "$LAUNCHED_PID" ]; then
       terminate_pgid "$LAUNCHED_PGID" "$LAUNCHED_PID"
     fi
@@ -336,58 +436,22 @@ cmd_launch() {
   local auth_secret="verify-harness-ephemeral-secret-do-not-use-in-prod-0123456789"
 
   log_info "Running database migrations..."
-  (
-    cd "$REPO_ROOT"
-    NODE_ENV=development \
-    PORT="${VERIFY_PORT}" \
-    DATABASE_URL="${db_url}" \
-    BETTER_AUTH_URL="${VERIFY_BASE_URL}" \
-    BETTER_AUTH_SECRET="${auth_secret}" \
-    STORAGE_DRIVER=local \
-    STORAGE_LOCAL_DIR="${storage_dir}" \
-    REDIS_URL="" \
-    S3_BUCKET="" \
-    METRICS_TOKEN="" \
-    LOG_LEVEL=info \
+  run_in_verify_env "$db_url" "$storage_dir" "$auth_secret" \
     "$TSX_BIN" src/infra/db/migrate.ts >"${VERIFY_STATE_DIR}/migrate.log" 2>&1
-  )
 
   log_info "Seeding verification database..."
-  (
-    cd "$REPO_ROOT"
-    NODE_ENV=development \
-    PORT="${VERIFY_PORT}" \
-    DATABASE_URL="${db_url}" \
-    BETTER_AUTH_URL="${VERIFY_BASE_URL}" \
-    BETTER_AUTH_SECRET="${auth_secret}" \
-    STORAGE_DRIVER=local \
-    STORAGE_LOCAL_DIR="${storage_dir}" \
-    REDIS_URL="" \
-    S3_BUCKET="" \
-    METRICS_TOKEN="" \
-    LOG_LEVEL=info \
+  run_in_verify_env "$db_url" "$storage_dir" "$auth_secret" \
     "$TSX_BIN" src/infra/db/seed.ts >"${VERIFY_STATE_DIR}/seed.log" 2>&1
-  )
 
   log_info "Spawning API server on ${VERIFY_BASE_URL} in detached process group..."
   local server_pid
   server_pid="$(
-    cd "$REPO_ROOT"
-    NODE_ENV=development \
-    PORT="${VERIFY_PORT}" \
-    DATABASE_URL="${db_url}" \
-    BETTER_AUTH_URL="${VERIFY_BASE_URL}" \
-    BETTER_AUTH_SECRET="${auth_secret}" \
-    STORAGE_DRIVER=local \
-    STORAGE_LOCAL_DIR="${storage_dir}" \
-    REDIS_URL="" \
-    S3_BUCKET="" \
-    METRICS_ENABLED=true \
-    METRICS_TOKEN="" \
-    RATE_LIMIT_ENABLED="${VERIFY_RATE_LIMIT_ENABLED}" \
-    SHUTDOWN_DRAIN_DELAY_MS=0 \
-    LOG_LEVEL=info \
-    "${VERIFY_NODE_BIN}" -e '
+    run_in_verify_env "$db_url" "$storage_dir" "$auth_secret" \
+      env \
+      METRICS_ENABLED=true \
+      RATE_LIMIT_ENABLED="${VERIFY_RATE_LIMIT_ENABLED}" \
+      SHUTDOWN_DRAIN_DELAY_MS=0 \
+      "${VERIFY_NODE_BIN}" -e '
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 const tsxBin = process.argv[1];
@@ -431,7 +495,6 @@ EOF
 
   log_info "Polling ${VERIFY_BASE_URL}/ready (timeout ${VERIFY_READY_TIMEOUT_SEC}s)..."
   local waited=0
-  local ready_body=""
   local ready_ok=0
 
   while [ "$waited" -lt "$VERIFY_READY_TIMEOUT_SEC" ]; do
@@ -440,23 +503,9 @@ EOF
       exit 1
     fi
 
-    ready_body="$(curl -sS --max-time 2 -w '\n%{http_code}' "${VERIFY_BASE_URL}/ready" 2>/dev/null || true)"
-    if [ -n "$ready_body" ]; then
-      local ready_code
-      ready_code="$(printf '%s\n' "$ready_body" | tail -n 1)"
-      local ready_json
-      ready_json="$(printf '%s\n' "$ready_body" | sed '$d')"
-
-      if [ "$ready_code" = "200" ] && "${VERIFY_NODE_BIN}" -e '
-const data = JSON.parse(process.argv[1]);
-if (data.status === "ok" && data.checks && data.checks.db && data.checks.db.status === "ok") {
-  process.exit(0);
-}
-process.exit(1);
-' "$ready_json" >/dev/null 2>&1; then
-        ready_ok=1
-        break
-      fi
+    if probe_ready 2; then
+      ready_ok=1
+      break
     fi
 
     sleep 1
@@ -538,20 +587,10 @@ process.exit(d.status === "ok" ? 0 : 1);
     failed=1
   fi
 
-  local ready_raw
-  ready_raw="$(curl -sS --max-time 3 -w '\n%{http_code}' "${VERIFY_BASE_URL}/ready" 2>/dev/null || true)"
-  local ready_code
-  ready_code="$(printf '%s\n' "$ready_raw" | tail -n 1)"
-  local ready_json
-  ready_json="$(printf '%s\n' "$ready_raw" | sed '$d')"
-
-  if [ "$ready_code" = "200" ] && "${VERIFY_NODE_BIN}" -e '
-const d = JSON.parse(process.argv[1]);
-process.exit(d.status === "ok" && d.checks && d.checks.db && d.checks.db.status === "ok" ? 0 : 1);
-' "$ready_json" >/dev/null 2>&1; then
+  if probe_ready 3; then
     log_info "GET /ready: OK (HTTP 200, db=ok)"
   else
-    log_err "GET /ready: FAIL (HTTP ${ready_code:-none})"
+    log_err "GET /ready: FAIL (HTTP ${READY_PROBE_CODE:-none})"
     failed=1
   fi
 
@@ -709,21 +748,15 @@ for (const p of requiredPaths) {
   local ref_body="${VERIFY_STATE_DIR}/reference.html"
   code="$(curl -sS --max-time 15 -D "${fdir}/reference.headers.txt" -o "$ref_body" -w '%{http_code}' "${VERIFY_BASE_URL}/reference")"
   assert_status "GET /reference" "$code" "200" "$ref_body"
+  if ! grep -qi '^content-type:.*text/html' "${fdir}/reference.headers.txt"; then
+    log_err "GET /reference did not return a text/html Content-Type header"
+    rm -f "$ref_body"
+    return 1
+  fi
   rm -f "$ref_body"
   checks=$((checks + 1))
 
-  "${VERIFY_NODE_BIN}" -e '
-const fs = require("node:fs");
-fs.writeFileSync(process.argv[1], JSON.stringify({
-  feature: "system",
-  status: "PASS",
-  checks: Number(process.argv[2]),
-  timestamp: process.argv[3],
-}, null, 2) + "\n", "utf8");
-' "${fdir}/result.json" "$checks" "$(utc_timestamp)"
-
-  append_summary "$EVIDENCE_DIR" "system" "PASS" "$checks" "$fdir"
-  log_info "PASS system (${checks} checks) -> ${fdir}"
+  record_feature_pass "system" "$checks" "$fdir"
 }
 
 drive_auth() {
@@ -834,7 +867,7 @@ if (d.name !== "Seed User Verified") process.exit(1);
     --data '{"name":"RBAC Isolated Foreign Task"}')"
   assert_status "POST /api/v1/tasks (signup user)" "$code" "201" "$foreign_task_body"
   local foreign_task_id
-  foreign_task_id="$("${VERIFY_NODE_BIN}" -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).id);' "$foreign_task_body")"
+  foreign_task_id="$(read_json_field "$foreign_task_body" "id")"
   rm -f "$foreign_task_body"
 
   code="$(http_request "GET" "${VERIFY_BASE_URL}/api/v1/tasks/${foreign_task_id}" "${fdir}/rbac-foreign-404.json" -b "$user_cookie")"
@@ -864,18 +897,7 @@ if (!Array.isArray(d.data) || !d.data.some(t => t.id === process.argv[2])) proce
   assert_status "DELETE /api/v1/tasks/:foreignId (cleanup)" "$code" "204" "$del_body"
   rm -f "$del_body" "$signup_cookie"
 
-  "${VERIFY_NODE_BIN}" -e '
-const fs = require("node:fs");
-fs.writeFileSync(process.argv[1], JSON.stringify({
-  feature: "auth",
-  status: "PASS",
-  checks: Number(process.argv[2]),
-  timestamp: process.argv[3],
-}, null, 2) + "\n", "utf8");
-' "${fdir}/result.json" "$checks" "$(utc_timestamp)"
-
-  append_summary "$EVIDENCE_DIR" "auth" "PASS" "$checks" "$fdir"
-  log_info "PASS auth (${checks} checks) -> ${fdir}"
+  record_feature_pass "auth" "$checks" "$fdir"
 }
 
 drive_tasks() {
@@ -892,14 +914,14 @@ drive_tasks() {
     -b "$user_cookie" -H "Content-Type: application/json" --data '{"name":"Verify Task 1"}')"
   assert_status "POST /api/v1/tasks (#1)" "$code" "201" "${fdir}/create-1.json"
   local task1_id
-  task1_id="$("${VERIFY_NODE_BIN}" -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).id);' "${fdir}/create-1.json")"
+  task1_id="$(read_json_field "${fdir}/create-1.json" "id")"
 
   local t2_body="${VERIFY_STATE_DIR}/task2.json"
   code="$(http_request "POST" "${VERIFY_BASE_URL}/api/v1/tasks" "$t2_body" \
     -b "$user_cookie" -H "Content-Type: application/json" --data '{"name":"Verify Task 2"}')"
   assert_status "POST /api/v1/tasks (#2)" "$code" "201" "$t2_body"
   local task2_id
-  task2_id="$("${VERIFY_NODE_BIN}" -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).id);' "$t2_body")"
+  task2_id="$(read_json_field "$t2_body" "id")"
   rm -f "$t2_body"
 
   local t3_body="${VERIFY_STATE_DIR}/task3.json"
@@ -907,7 +929,7 @@ drive_tasks() {
     -b "$user_cookie" -H "Content-Type: application/json" --data '{"name":"Verify Task 3"}')"
   assert_status "POST /api/v1/tasks (#3)" "$code" "201" "$t3_body"
   local task3_id
-  task3_id="$("${VERIFY_NODE_BIN}" -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).id);' "$t3_body")"
+  task3_id="$(read_json_field "$t3_body" "id")"
   rm -f "$t3_body"
   checks=$((checks + 1))
 
@@ -964,8 +986,10 @@ for (const item of p2.data) {
   local sse_file="${fdir}/sse-stream.txt"
   local sse_err="${VERIFY_STATE_DIR}/sse-curl.err"
   : > "$sse_file"
+  ACTIVE_SSE_ERR="$sse_err"
+  trap cleanup_active_sse EXIT
   curl -sS -N --max-time 12 -b "$user_cookie" "${VERIFY_BASE_URL}/api/v1/tasks/live" > "$sse_file" 2>"$sse_err" &
-  local sse_pid="$!"
+  ACTIVE_SSE_PID="$!"
 
   local sse_waited=0
   local init_seen=0
@@ -979,8 +1003,8 @@ for (const item of p2.data) {
   done
 
   if [ "$init_seen" -ne 1 ]; then
-    kill -TERM "$sse_pid" 2>/dev/null || true
-    wait "$sse_pid" 2>/dev/null || true
+    cleanup_active_sse
+    trap - EXIT
     log_err "SSE stream did not emit 'event: init' within 5s"
     return 1
   fi
@@ -990,7 +1014,7 @@ for (const item of p2.data) {
     -b "$user_cookie" -H "Content-Type: application/json" --data '{"name":"Verify SSE Live Task"}')"
   assert_status "POST /api/v1/tasks (SSE trigger)" "$code" "201" "$sse_task_body"
   local sse_task_id
-  sse_task_id="$("${VERIFY_NODE_BIN}" -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).id);' "$sse_task_body")"
+  sse_task_id="$(read_json_field "$sse_task_body" "id")"
   rm -f "$sse_task_body"
 
   sse_waited=0
@@ -1004,9 +1028,8 @@ for (const item of p2.data) {
     sse_waited=$((sse_waited + 1))
   done
 
-  kill -TERM "$sse_pid" 2>/dev/null || true
-  wait "$sse_pid" 2>/dev/null || true
-  rm -f "$sse_err"
+  cleanup_active_sse
+  trap - EXIT
 
   if [ "$update_seen" -ne 1 ]; then
     log_err "SSE stream did not emit 'event: update' containing task ${sse_task_id} within 5s"
@@ -1051,18 +1074,7 @@ if (!hasInit || !hasUpdateWithTask) process.exit(1);
   assert_status "GET /api/v1/tasks/:id (after delete)" "$code" "404" "${fdir}/delete-verify-404.json"
   checks=$((checks + 1))
 
-  "${VERIFY_NODE_BIN}" -e '
-const fs = require("node:fs");
-fs.writeFileSync(process.argv[1], JSON.stringify({
-  feature: "tasks",
-  status: "PASS",
-  checks: Number(process.argv[2]),
-  timestamp: process.argv[3],
-}, null, 2) + "\n", "utf8");
-' "${fdir}/result.json" "$checks" "$(utc_timestamp)"
-
-  append_summary "$EVIDENCE_DIR" "tasks" "PASS" "$checks" "$fdir"
-  log_info "PASS tasks (${checks} checks) -> ${fdir}"
+  record_feature_pass "tasks" "$checks" "$fdir"
 }
 
 drive_files() {
@@ -1097,10 +1109,7 @@ process.stdout.write(d.file.id);
 ' "$presign_raw")"
 
   local upload_url
-  upload_url="$("${VERIFY_NODE_BIN}" -e '
-const fs = require("node:fs");
-process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).uploadUrl);
-' "$presign_raw")"
+  upload_url="$(read_json_field "$presign_raw" "uploadUrl")"
   rm -f "$presign_raw"
   checks=$((checks + 1))
 
@@ -1179,18 +1188,7 @@ process.stdout.write(d.url);
   rm -f "$signed_after_del" "$payload_file"
   checks=$((checks + 1))
 
-  "${VERIFY_NODE_BIN}" -e '
-const fs = require("node:fs");
-fs.writeFileSync(process.argv[1], JSON.stringify({
-  feature: "files",
-  status: "PASS",
-  checks: Number(process.argv[2]),
-  timestamp: process.argv[3],
-}, null, 2) + "\n", "utf8");
-' "${fdir}/result.json" "$checks" "$(utc_timestamp)"
-
-  append_summary "$EVIDENCE_DIR" "files" "PASS" "$checks" "$fdir"
-  log_info "PASS files (${checks} checks) -> ${fdir}"
+  record_feature_pass "files" "$checks" "$fdir"
 }
 
 cmd_drive() {

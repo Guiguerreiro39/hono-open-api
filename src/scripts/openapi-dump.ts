@@ -8,10 +8,9 @@ import type { StoragePort } from "@/core/ports/storage";
 import type { PlatformDeps } from "@/core/types";
 import type { FileRepository } from "@/modules/files/files.repository";
 import type { TaskRepository } from "@/modules/tasks/tasks.repository";
-import { realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 
 import { createApp } from "@/app";
+import { isDirectCliInvocation } from "@/core/cli";
 import { createLogger } from "@/core/logger";
 import { EnvSchema } from "@/env";
 
@@ -145,7 +144,7 @@ function createInertFileRepository(): FileRepository {
   };
 }
 
-function createStubAppDeps(): PlatformDeps & {
+function createStubPlatformDeps(): PlatformDeps & {
   taskRepository: TaskRepository;
   fileRepository: FileRepository;
 } {
@@ -171,7 +170,7 @@ function createStubAppDeps(): PlatformDeps & {
 }
 
 export async function dumpOpenAPISpec(): Promise<OpenAPIDocument> {
-  const app = createApp(createStubAppDeps());
+  const app = createApp(createStubPlatformDeps());
   const response = await app.request("/doc");
 
   if (!response.ok) {
@@ -181,20 +180,7 @@ export async function dumpOpenAPISpec(): Promise<OpenAPIDocument> {
   return await response.json() as OpenAPIDocument;
 }
 
-function isDirectCliInvocation(): boolean {
-  const entrypoint = process.argv[1];
-  if (!entrypoint) {
-    return false;
-  }
-  try {
-    return pathToFileURL(realpathSync(entrypoint)).href === import.meta.url;
-  }
-  catch {
-    return false;
-  }
-}
-
-if (isDirectCliInvocation()) {
+if (isDirectCliInvocation(import.meta.url)) {
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EPIPE") {
       return;

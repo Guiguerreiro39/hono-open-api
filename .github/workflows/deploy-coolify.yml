@@ -41,20 +41,23 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ -z "${COOLIFY_WEBHOOK_URL}" || -z "${COOLIFY_TOKEN}" ]]; then
-            echo "::notice::Skipping Coolify deploy: COOLIFY_WEBHOOK_URL and/or COOLIFY_TOKEN secrets are not configured."
+          if [[ -z "${COOLIFY_WEBHOOK_URL}" && -z "${COOLIFY_TOKEN}" ]]; then
+            echo "::notice::Skipping Coolify deploy: COOLIFY_WEBHOOK_URL and COOLIFY_TOKEN secrets are not configured."
             exit 0
+          fi
+
+          if [[ -z "${COOLIFY_WEBHOOK_URL}" || -z "${COOLIFY_TOKEN}" ]]; then
+            echo "::error::Misconfigured Coolify deploy secrets: COOLIFY_WEBHOOK_URL and COOLIFY_TOKEN must either both be set or both be unset."
+            exit 1
           fi
 
           WEBHOOK_URL="${COOLIFY_WEBHOOK_URL}"
           if [[ "${FORCE_REBUILD}" == "true" ]]; then
-            if [[ "${WEBHOOK_URL}" =~ ([?&])force=[^&]* ]]; then
-              WEBHOOK_URL="${WEBHOOK_URL/${BASH_REMATCH[0]}/${BASH_REMATCH[1]}force=true}"
-            elif [[ "${WEBHOOK_URL}" == *"?"* ]]; then
-              WEBHOOK_URL="${WEBHOOK_URL}&force=true"
-            else
-              WEBHOOK_URL="${WEBHOOK_URL}?force=true"
-            fi
+            WEBHOOK_URL="$(node -e '
+              const url = new URL(process.env.COOLIFY_WEBHOOK_URL);
+              url.searchParams.set("force", "true");
+              process.stdout.write(url.toString());
+            ')"
           fi
 
           RESPONSE_FILE="$(mktemp)"
