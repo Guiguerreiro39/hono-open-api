@@ -67,7 +67,7 @@ Schema files live in `src/infra/db/schema/` (`pgTable`, `casing: "snake_case"`, 
 1. Edit or add tables in `src/infra/db/schema/` using `uuidPk()` and `timestamps()` from `src/infra/db/helpers.ts`.
 2. Generate committed SQL migrations: `pnpm db:generate`.
 3. Apply migrations to `DATABASE_URL`: `pnpm db:migrate`.
-4. Seed default dev accounts (`admin@example.com` / `AdminPassword123!` and `user@example.com` / `UserPassword123!`): `pnpm db:seed`. In `NODE_ENV=production`, `src/infra/db/seed.ts` refuses to run unless `--force` is passed (`pnpm db:seed -- --force`).
+4. Seed default dev accounts (`admin@example.com` / `AdminPassword123!` and `user@example.com` / `UserPassword123!`): `pnpm db:seed`. In `NODE_ENV=production`, `src/infra/db/seed.ts` refuses to run unless `--force` is passed (`pnpm db:seed -- --force`). For repeatable production rollouts, use conditional seeding (`pnpm db:seed -- --if-configured`) with optional `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` (skips cleanly when both are unset, fails loudly if only one is set, and idempotently creates the configured admin without `--force`).
 
 At runtime, `createDb(env)` uses `pg.Pool` (`drizzle-orm/node-postgres`) for `postgres://` and `postgresql://` URLs. In `NODE_ENV=test` (when `DATABASE_URL=:memory:`), `createDb(env)` dynamically loads dev-only `@electric-sql/pglite` behind a lazy proxy so unit tests run real PostgreSQL 17 SQL and migrations without Docker and without hanging under `vi.useFakeTimers()`. Production builds (`pnpm install --prod`) omit `@electric-sql/pglite`, so requesting `:memory:` in production fails fast with an explicit error.
 
@@ -302,7 +302,7 @@ export async function subscribeTasksWithBearer(options: SubscribeBearerOptions):
 
 ## Environment variable reference
 
-All 35 environment variables validated by `EnvSchema` in [src/env.ts](../src/env.ts):
+All 37 environment variables validated by `EnvSchema` in [src/env.ts](../src/env.ts):
 
 ### Core and HTTP
 
@@ -317,9 +317,11 @@ All 35 environment variables validated by `EnvSchema` in [src/env.ts](../src/env
 
 ### Database
 
-| Variable       | Type / values                                     | Default                                                                                   | Notes                                                                                    |
-| -------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `DATABASE_URL` | `:memory:` or `postgres://` / `postgresql://` URL | `:memory:` (`test`), `postgresql://app:app@localhost:5432/app` (`dev`), required (`prod`) | Uses `node-postgres` for PostgreSQL URLs and dev-only lazy-proxied PGlite for `:memory:` |
+| Variable              | Type / values                                     | Default                                                                                   | Notes                                                                                    |
+| --------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `DATABASE_URL`        | `:memory:` or `postgres://` / `postgresql://` URL | `:memory:` (`test`), `postgresql://app:app@localhost:5432/app` (`dev`), required (`prod`) | Uses `node-postgres` for PostgreSQL URLs and dev-only lazy-proxied PGlite for `:memory:` |
+| `SEED_ADMIN_EMAIL`    | Valid email string                                | Unset                                                                                     | Optional initial admin email for `db:seed -- --if-configured` (must pair with password)  |
+| `SEED_ADMIN_PASSWORD` | String (`>= 8` chars)                             | Unset                                                                                     | Optional initial admin password for `db:seed -- --if-configured` (must pair with email)  |
 
 ### Authentication
 
@@ -411,7 +413,7 @@ pnpm setup:ruleset
 
 A push to `master` or `main` runs `.github/workflows/release.yml`. Release-Please opens or updates one Release PR, titled `chore(master): release X.Y.Z` while the default branch is `master`. The manifest in `.release-please-manifest.json` starts at `1.0.0`, matching `package.json`.
 
-Merging the Release PR tags `vX.Y.Z`, opens the GitHub Release, and publishes one multi-arch image (`linux/amd64`, `linux/arm64`) to `ghcr.io/<owner>/<repo>` with tags `X.Y.Z`, `X.Y`, `latest`, and `sha-<short>`, plus SLSA build provenance. The CI `docker` job still only smoke-builds. The package is `"private": true`, so this pipeline does not publish to npm.
+Merging the Release PR tags `vX.Y.Z`, opens the GitHub Release, and publishes one multi-arch image (`linux/amd64`, `linux/arm64`) to `ghcr.io/<owner>/<repo>` with tags `X.Y.Z`, `X.Y`, `latest`, and `sha-<short>`, plus SLSA build provenance. After image publication succeeds, `release.yml` calls the opt-in reusable `.github/workflows/deploy-coolify.yml` workflow (which skips cleanly with a notice when `COOLIFY_WEBHOOK_URL` and `COOLIFY_TOKEN` secrets are unset). See the [Coolify deployment runbook](./coolify-deployment.md) for production Compose and webhook setup. The CI `docker` job still only smoke-builds. The package is `"private": true`, so this pipeline does not publish to npm.
 
 ### Renovate
 

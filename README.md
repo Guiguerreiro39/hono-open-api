@@ -60,7 +60,7 @@ This starts `postgres` (PostgreSQL 17), `redis`, RustFS `s3` (console on `http:/
 | `pnpm build`            | Build production bundle via `tsconfig.build.json`           |
 | `pnpm db:generate`      | Generate Drizzle SQL migrations from `src/infra/db/schema/` |
 | `pnpm db:migrate`       | Apply SQL migrations to `DATABASE_URL`                      |
-| `pnpm db:seed`          | Seed default dev users (requires `--force` in `production`) |
+| `pnpm db:seed`          | Seed default dev users (or `-- --if-configured` for prod)   |
 | `pnpm openapi:dump`     | Emit formatted OpenAPI 3.1.0 JSON to stdout port-free       |
 
 ## Endpoint groups
@@ -77,5 +77,6 @@ This starts `postgres` (PostgreSQL 17), `redis`, RustFS `s3` (console on `http:/
 
 - [Architecture](./docs/architecture.md): system map, layer rules, middleware pipeline, lifecycle drain, and `Port` to `Adapter` matrix
 - [Development](./docs/development.md): local dev modes, Drizzle and PostgreSQL migration workflow, new module checklist, SSE client recipes, env var reference, and Releases
+- [Coolify deployment](./docs/coolify-deployment.md): production Compose stack (`docker-compose.coolify.yml`), `--if-configured` admin seeding, and opt-in Release deploy chaining
 - [Glossary](./GLOSSARY.md): canonical project vocabulary
 - [Architecture Decision Records](./docs/adr/): `ADR-0001` through `ADR-0014`

@@ -114,8 +114,22 @@ describe("github actions ci workflow", () => {
     expect(ciYaml).toContain("docker compose down");
 
     expect(ciYaml).toMatch(/^ {2}docker:$/m);
+    expect(ciYaml).toContain("docker-compose.coolify.yml");
     expect(ciYaml).toContain("docker build");
     expect(ciYaml).not.toContain("docker push");
+  });
+
+  it("documents Coolify production deployment runbook with secrets, compose stack, and conditional seeding", () => {
+    const runbook = readFileSync(path.join(REPO_ROOT, "docs/coolify-deployment.md"), "utf8");
+
+    expect(runbook).toContain("docker-compose.coolify.yml");
+    expect(runbook).toContain("exclude_from_hc: true");
+    expect(runbook).toContain("SEED_ADMIN_EMAIL");
+    expect(runbook).toContain("SEED_ADMIN_PASSWORD");
+    expect(runbook).toContain("--if-configured");
+    expect(runbook).toContain("COOLIFY_WEBHOOK_URL");
+    expect(runbook).toContain("COOLIFY_TOKEN");
+    expect(runbook).toContain("deploy-coolify.yml");
   });
 });
 
@@ -256,6 +270,32 @@ describe("release pipeline", () => {
     expect(content).toContain("cache-to: type=gha,mode=max");
     expect(content).toContain("actions/attest-build-provenance@v2");
     expect(content).toContain("push-to-registry: true");
+  });
+
+  it("chains an opt-in reusable Coolify deploy workflow after Release image publication", () => {
+    const releaseYaml = readFileSync(path.join(REPO_ROOT, ".github/workflows/release.yml"), "utf8");
+    const deployYaml = readFileSync(path.join(REPO_ROOT, ".github/workflows/deploy-coolify.yml"), "utf8");
+
+    expect(releaseYaml).toMatch(/^ {2}deploy-coolify:$/m);
+    expect(releaseYaml).toContain("needs: [release, publish-container]");
+    expect(releaseYaml).toContain("uses: ./.github/workflows/deploy-coolify.yml");
+    expect(releaseYaml).toContain("secrets: inherit");
+
+    expect(deployYaml).toContain("workflow_call:");
+    expect(deployYaml).toContain("workflow_dispatch:");
+    expect(deployYaml).toMatch(/force:\n(?: {8}.+\n)+/);
+    expect(deployYaml).toContain("type: boolean");
+    expect(deployYaml).toContain("default: false");
+    expect(deployYaml).toContain("cancel-in-progress: false");
+    expect(deployYaml).toContain(`COOLIFY_WEBHOOK_URL: \${` + `{ secrets.COOLIFY_WEBHOOK_URL }}`);
+    expect(deployYaml).toContain(`COOLIFY_TOKEN: \${` + `{ secrets.COOLIFY_TOKEN }}`);
+    expect(deployYaml).toContain("::notice::");
+    expect(deployYaml).toContain("Authorization: Bearer $" + "{COOLIFY_TOKEN}");
+    expect(deployYaml).toContain("--request POST");
+    expect(deployYaml).toContain("force=true");
+    expect(deployYaml).toContain("::error::");
+    expect(deployYaml).toContain("exit 1");
+    expect(deployYaml).not.toMatch(/run:\s*\|[\s\S]*?\$\{\{\s*secrets\./);
   });
 
   it("requires verify, integration, docker, and the PR title check on the default branch", () => {
