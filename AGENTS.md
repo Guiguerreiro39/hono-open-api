@@ -14,6 +14,10 @@ Canonical 1:1 triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `r
 
 Single-context layout (`GLOSSARY.md` + `docs/adr/` at repo root). See `docs/agents/domain.md`.
 
+### Runtime verification
+
+Use the project-local **Verification Harness** skill at `.agents/skills/verify-hono-open-api/SKILL.md` (`scripts/verify.sh launch|doctor|drive|cleanup`) to verify live HTTP/SSE/storage/PostgreSQL 17 behavior before opening a PR or finalizing an integration branch.
+
 ## Engineering guardrails
 
 - **Layer boundaries (`src/modules/` -> `src/core/` <- `src/infra/`).** `Core` and `Feature Module`s depend only on `Port` interfaces and narrowed `PlatformDeps` subsets, never concrete `Infra` drivers or another module's internals.
@@ -34,7 +38,7 @@ Single-context layout (`GLOSSARY.md` + `docs/adr/` at repo root). See `docs/agen
 
 - **Behavior-only testing.** Test through `createTestApp(overrides?)` (`:memory:` PGlite + `migrateDatabase`), `testClient(app)`, `app.request`, `container.queue.drain()`, `readSseEvents`, and `tests/contracts/` `Contract Suite`s. Avoid internal `vi.mock()` patching and clean up any temporary `.storage/` files.
 
-- **Verification gates.** Before reporting done, pass `pnpm typecheck`, `pnpm lint`, `pnpm test`, and `pnpm build` (plus `pnpm db:generate && git diff --exit-code src/infra/db/migrations` after schema edits, and `pnpm test:integration` when Compose infra is running).
+- **Verification gates.** Before reporting done, pass `pnpm typecheck`, `pnpm lint`, `pnpm test`, and `pnpm build` (plus `pnpm db:generate && git diff --exit-code src/infra/db/migrations` after schema edits, `pnpm test:integration` when Compose infra is running, and `.agents/skills/verify-hono-open-api/scripts/verify.sh` for end-to-end runtime proofs).
 
 - **Worktree and offline tooling.** Match Node 24 from `.node-version`. In offline or sandboxed environments where Corepack tries to fetch `pnpm`, set `COREPACK_ENABLE_NETWORK=0` or invoke the locally installed `pnpm` binary directly (using `pnpm install --frozen-lockfile --offline` against the local store in fresh worktrees). When running tests across parallel Git worktrees simultaneously, cap per-worktree Vitest concurrency with `pnpm test --maxWorkers=2` (or `--maxWorkers=50%`) to avoid CPU/memory contention and flaky timeouts.
 
