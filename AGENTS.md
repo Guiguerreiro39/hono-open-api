@@ -36,8 +36,13 @@ Single-context layout (`GLOSSARY.md` + `docs/adr/` at repo root). See `docs/agen
 
 - **Verification gates.** Before reporting done, pass `pnpm typecheck`, `pnpm lint`, `pnpm test`, and `pnpm build` (plus `pnpm db:generate && git diff --exit-code src/infra/db/migrations` after schema edits, and `pnpm test:integration` when Compose infra is running).
 
+- **Worktree and offline tooling.** Match Node 24 from `.node-version`. In offline or sandboxed environments where Corepack tries to fetch `pnpm`, set `COREPACK_ENABLE_NETWORK=0` or invoke the locally installed `pnpm` binary directly (using `pnpm install --frozen-lockfile --offline` against the local store in fresh worktrees). When running tests across parallel Git worktrees simultaneously, cap per-worktree Vitest concurrency with `pnpm test --maxWorkers=2` (or `--maxWorkers=50%`) to avoid CPU/memory contention and flaky timeouts.
+
+- **Coding standards review.** Apply `CODING_STANDARDS.md` during code reviews and `/interrogate` audits for invariants linters cannot enforce.
+
 ## Context pointers
 
+- `CODING_STANDARDS.md`: consult during code review and `/interrogate` audits for human-judgement backend invariants (persisted-JSON evolution, bounded concurrency cancellation, reservation symmetry, optimistic async job predicates, and metric reconciliation).
 - `GLOSSARY.md`: consult when naming modules, ports, adapters, repositories, or test suites.
 - `docs/architecture.md`: consult when editing middlewares, `Container` lifecycle drains, `Port` to `Adapter` bindings, SSE, storage, or observability.
 - `docs/development.md`: consult when adding environment variables, running Drizzle or Compose workflows, writing SSE clients, scaffolding a `Feature Module`, or cutting a Release.
