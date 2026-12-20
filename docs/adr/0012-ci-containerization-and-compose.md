@@ -4,7 +4,7 @@ status: accepted
 
 # CI pipeline, multi-stage Dockerfile, and Docker Compose topology
 
-ADR-0013 supersedes the registry-release half of the third option below. This CI `docker` job stays a smoke build. The template publishes its own GHCR image from the Release workflow after a human merges the Release PR.
+ADR-0013 supersedes the registry-release half of the third option below. This CI `docker` job stays a smoke build. The template publishes its own GHCR image from the Release workflow after a human merges the Release PR. [ADR-0014](./0014-postgresql-17-and-lazy-pglite-persistence.md) amends the Compose database topology and runtime image by adding a `postgres:17-alpine` service with `pg_isready` health checks, retiring `db_data:/data` and `Dockerfile` `/data`, and adding `postgres` to the CI `integration` Compose startup command.
 
 We standardize container packaging on a single multi-stage `Dockerfile` built from `node:24-slim` (with Corepack `pnpm@10.19.0` and `"engines": { "node": ">=24" }`), `tsconfig.build.json` build isolation, non-root `node` execution, and exec-form `CMD ["node", "dist/src/index.js"]` so Node receives `SIGTERM` as PID 1 per ADR-0010; orchestrate the full runnable stack by default in `docker-compose.yml` (`redis`, `rustfs/rustfs` S3 + `amazon/aws-cli` `s3-init`, one-shot `migrate` init service gating `api` and `worker` over shared `db_data:/data`, plus `--profile observability` for Prometheus + Grafana); and gate PRs and default-branch pushes in `.github/workflows/ci.yml` across `verify` (including Drizzle migration drift), Compose-backed `integration`, and `docker build` smoke checks.
 

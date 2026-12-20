@@ -6,14 +6,14 @@ Production-ready Node.js backend starter built on Hono, Zod OpenAPI, Better Auth
 
 - Node.js `>= 24` (`engines.node` in [package.json](./package.json))
 - `pnpm@10.19.0` via Corepack (`corepack enable && corepack prepare pnpm@10.19.0 --activate`)
-- Docker and Docker Compose (optional, for Redis, RustFS S3, and Prometheus/Grafana)
+- Docker and Docker Compose (for local PostgreSQL 17, Redis, RustFS S3, and Prometheus/Grafana; unit tests run zero-Docker on PGlite)
 
 ## Included stack
 
 - HTTP and OpenAPI 3.0.0: [hono](https://hono.dev/) and [@hono/zod-openapi](https://github.com/honojs/middleware/tree/main/packages/zod-openapi) with typed RPC `AppType`
 - API reference UI: [@scalar/hono-api-reference](https://github.com/scalar/scalar/tree/main/packages/hono-api-reference) combining `/doc` and Better Auth schemas
 - Authentication and RBAC: [better-auth](https://www.better-auth.com/) (`admin`, `bearer`, `openAPI`) behind `AuthPort`
-- Database and migrations: [drizzle-orm](https://orm.drizzle.team/) with `@libsql/client` (SQLite/libSQL) and SQL migrations
+- Database and migrations: [drizzle-orm](https://orm.drizzle.team/) with PostgreSQL 17 (`pg`), dev-only lazy `:memory:` `@electric-sql/pglite` for unit tests, and committed SQL migrations
 - Caching, rate limiting, and queues: `ioredis`, `hono-rate-limiter`, and `bullmq` with zero-dependency in-memory fallbacks
 - Realtime and storage: Server-Sent Events over `PubSubPort` and `@aws-sdk/client-s3` with local disk and memory fallbacks
 - Observability: `pino`, `hono-pino`, W3C `traceparent` context, and `prom-client` `/metrics`
@@ -21,11 +21,12 @@ Production-ready Node.js backend starter built on Hono, Zod OpenAPI, Better Auth
 
 ## Quick start
 
-### Host only (zero external services)
+### Host Node with PostgreSQL 17
 
 ```sh
 cp .env.example .env
 pnpm install
+docker compose up -d --wait postgres
 pnpm db:migrate
 pnpm db:seed   # optional: seeds admin@example.com and user@example.com
 pnpm dev
@@ -39,7 +40,7 @@ The API listens on `http://localhost:9999` and serves Scalar docs at `http://loc
 docker compose up --build -d --wait
 ```
 
-This starts `redis`, RustFS `s3` (console on `http://localhost:9001`), `s3-init`, one-shot `migrate`, `api` on `http://localhost:9999`, and `worker` with metrics on port `9091`. Add `--profile observability` to include Prometheus (`http://localhost:9090`) and Grafana (`http://localhost:3001`), or start only backing infrastructure with `docker compose up -d --wait redis s3 s3-init`.
+This starts `postgres` (PostgreSQL 17), `redis`, RustFS `s3` (console on `http://localhost:9001`), `s3-init`, one-shot `migrate`, `api` on `http://localhost:9999`, and `worker` with metrics on port `9091`. Add `--profile observability` to include Prometheus (`http://localhost:9090`) and Grafana (`http://localhost:3001`), or start only backing infrastructure with `docker compose up -d --wait postgres redis s3 s3-init`.
 
 ## Scripts
 
@@ -76,4 +77,4 @@ This starts `redis`, RustFS `s3` (console on `http://localhost:9001`), `s3-init`
 - [Architecture](./docs/architecture.md): system map, layer rules, middleware pipeline, lifecycle drain, and `Port` to `Adapter` matrix
 - [Development](./docs/development.md): local dev modes, Drizzle and PostgreSQL migration workflow, new module checklist, SSE client recipes, env var reference, and Releases
 - [Glossary](./GLOSSARY.md): canonical project vocabulary
-- [Architecture Decision Records](./docs/adr/): `ADR-0001` through `ADR-0013`
+- [Architecture Decision Records](./docs/adr/): `ADR-0001` through `ADR-0014`

@@ -72,13 +72,14 @@ describe("system module", () => {
     const ctx = await createTestApp();
     cleanups.push(ctx.cleanup);
 
-    ctx.container.client.close();
+    await ctx.container.client.close();
 
     const res = await ctx.client.ready.$get();
     expect(res.status).toBe(503);
 
     const text = await res.text();
-    expect(text).not.toContain("SQLITE");
+    expect(text).not.toContain("PGlite");
+    expect(text).not.toContain("PostgreSQL");
     expect(text).not.toContain("closed");
     const body = JSON.parse(text);
     expect(body.status).toBe("unhealthy");

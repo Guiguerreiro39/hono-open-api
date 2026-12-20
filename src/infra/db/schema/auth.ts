@@ -1,24 +1,24 @@
 import { relations } from "drizzle-orm";
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { boolean, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 
 import { timestamps, uuidPk } from "../helpers";
 
-export const user = sqliteTable("user", {
+export const user = pgTable("user", {
   id: uuidPk(),
   name: text().notNull(),
   email: text().notNull().unique(),
-  emailVerified: integer({ mode: "boolean" }).notNull().default(false),
+  emailVerified: boolean().notNull().default(false),
   image: text(),
   role: text().notNull().default("user"),
-  banned: integer({ mode: "boolean" }).notNull().default(false),
+  banned: boolean().notNull().default(false),
   banReason: text(),
-  banExpires: integer({ mode: "timestamp_ms" }),
+  banExpires: timestamp({ withTimezone: true, precision: 3 }),
   ...timestamps(),
 });
 
-export const session = sqliteTable("session", {
+export const session = pgTable("session", {
   id: uuidPk(),
-  expiresAt: integer({ mode: "timestamp_ms" }).notNull(),
+  expiresAt: timestamp({ withTimezone: true, precision: 3 }).notNull(),
   token: text().notNull().unique(),
   ...timestamps(),
   ipAddress: text(),
@@ -31,7 +31,7 @@ export const session = sqliteTable("session", {
   index("session_user_id_idx").on(table.userId),
 ]);
 
-export const account = sqliteTable("account", {
+export const account = pgTable("account", {
   id: uuidPk(),
   accountId: text().notNull(),
   providerId: text().notNull(),
@@ -41,8 +41,8 @@ export const account = sqliteTable("account", {
   accessToken: text(),
   refreshToken: text(),
   idToken: text(),
-  accessTokenExpiresAt: integer({ mode: "timestamp_ms" }),
-  refreshTokenExpiresAt: integer({ mode: "timestamp_ms" }),
+  accessTokenExpiresAt: timestamp({ withTimezone: true, precision: 3 }),
+  refreshTokenExpiresAt: timestamp({ withTimezone: true, precision: 3 }),
   scope: text(),
   password: text(),
   ...timestamps(),
@@ -50,11 +50,11 @@ export const account = sqliteTable("account", {
   index("account_user_id_idx").on(table.userId),
 ]);
 
-export const verification = sqliteTable("verification", {
+export const verification = pgTable("verification", {
   id: uuidPk(),
   identifier: text().notNull(),
   value: text().notNull(),
-  expiresAt: integer({ mode: "timestamp_ms" }).notNull(),
+  expiresAt: timestamp({ withTimezone: true, precision: 3 }).notNull(),
   ...timestamps(),
 }, table => [
   index("verification_identifier_idx").on(table.identifier),

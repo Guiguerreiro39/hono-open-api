@@ -1,13 +1,13 @@
 import { relations } from "drizzle-orm";
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { boolean, index, pgTable, text } from "drizzle-orm/pg-core";
 
 import { timestamps, uuidPk } from "../helpers";
 import { user } from "./auth";
 
-export const tasks = sqliteTable("tasks", {
+export const tasks = pgTable("tasks", {
   id: uuidPk(),
   name: text().notNull(),
-  done: integer({ mode: "boolean" }).notNull().default(false),
+  done: boolean().notNull().default(false),
   userId: text()
     .notNull()
     .references(() => user.id, { onDelete: "cascade" }),

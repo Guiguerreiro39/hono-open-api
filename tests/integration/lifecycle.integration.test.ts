@@ -14,6 +14,7 @@ import { tasksAuditJob } from "@/modules/tasks/tasks.jobs";
 import { getIntegrationEnv } from "./env";
 
 const integrationEnv = getIntegrationEnv();
+const DATABASE_URL = integrationEnv.DATABASE_URL;
 const REDIS_URL = integrationEnv.REDIS_URL;
 
 const slowJobDef = defineJob({
@@ -161,7 +162,7 @@ describe("process lifecycle child-process SIGTERM BullMQ integration", () => {
         // eslint-disable-next-line node/no-process-env
         ...process.env,
         NODE_ENV: "test",
-        DATABASE_URL: ":memory:",
+        DATABASE_URL,
         LOG_LEVEL: "info",
         REDIS_URL,
         CACHE_PREFIX: prefix,
@@ -227,7 +228,7 @@ describe("process lifecycle child-process SIGTERM BullMQ integration", () => {
 
       const env = parseEnv({
         NODE_ENV: "test",
-        DATABASE_URL: ":memory:",
+        DATABASE_URL: ${JSON.stringify(DATABASE_URL)},
         LOG_LEVEL: "info",
         REDIS_URL: ${JSON.stringify(REDIS_URL)},
         CACHE_PREFIX: ${JSON.stringify(prefix)},

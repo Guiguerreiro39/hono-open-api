@@ -14,12 +14,13 @@ pnpm install
 
 ## Three local development modes
 
-### 1. Host only (zero external services)
+### 1. Host Node with PostgreSQL 17 (in-memory fallbacks for Redis/S3)
 
-When `REDIS_URL` and `S3_BUCKET` are unset, `createContainer` selects `MemoryCacheAdapter`, `MemoryRateLimiterAdapter`, `MemoryQueueAdapter` (`mode: "auto"` microtask execution in `development`), `MemoryPubSubAdapter`, and `LocalStorageAdapter` (`./.storage`).
+When `REDIS_URL` and `S3_BUCKET` are unset, `createContainer` selects `MemoryCacheAdapter`, `MemoryRateLimiterAdapter`, `MemoryQueueAdapter` (`mode: "auto"` microtask execution in `development`), `MemoryPubSubAdapter`, and `LocalStorageAdapter` (`./.storage`). Start PostgreSQL 17 via Compose (or point `DATABASE_URL` at an existing PostgreSQL 17 instance):
 
 ```sh
 cp .env.example .env
+docker compose up -d --wait postgres
 pnpm db:migrate
 pnpm db:seed   # optional: creates admin@example.com and user@example.com
 pnpm dev
@@ -29,13 +30,13 @@ Run `pnpm dev:worker` in a second shell if you want a separate worker process, o
 
 ### 2. Hybrid Compose infra plus host Node
 
-Start Redis and RustFS S3 in Docker while running the API and worker on your host with hot reload:
+Start PostgreSQL 17, Redis, and RustFS S3 in Docker while running the API and worker on your host with hot reload:
 
 ```sh
-docker compose up -d --wait redis s3 s3-init
+docker compose up -d --wait postgres redis s3 s3-init
 ```
 
-Merge the backing-service variables from [.env.integration.example](../.env.integration.example) into `.env` (`REDIS_URL=redis://localhost:6379`, `STORAGE_DRIVER=s3`, `S3_BUCKET=app-uploads`, `S3_ENDPOINT=http://localhost:9000`, `S3_PUBLIC_ENDPOINT=http://localhost:9000`, `S3_ACCESS_KEY_ID=rustfsadmin`, `S3_SECRET_ACCESS_KEY=rustfsadmin`, `S3_FORCE_PATH_STYLE=true`), then run:
+Merge the backing-service variables from [.env.integration.example](../.env.integration.example) into `.env` (`DATABASE_URL=postgresql://app:app@localhost:5432/app`, `REDIS_URL=redis://localhost:6379`, `STORAGE_DRIVER=s3`, `S3_BUCKET=app-uploads`, `S3_ENDPOINT=http://localhost:9000`, `S3_PUBLIC_ENDPOINT=http://localhost:9000`, `S3_ACCESS_KEY_ID=rustfsadmin`, `S3_SECRET_ACCESS_KEY=rustfsadmin`, `S3_FORCE_PATH_STYLE=true`), then run:
 
 ```sh
 pnpm db:migrate
@@ -45,7 +46,7 @@ pnpm dev:worker
 
 ### 3. Full Docker Compose stack
 
-Run `redis`, RustFS `s3`, `s3-init`, one-shot `migrate`, `api` (`:9999`), and `worker` (`:9091`) in containers:
+Run `postgres` (PostgreSQL 17), `redis`, RustFS `s3`, `s3-init`, one-shot `migrate`, `api` (`:9999`), and `worker` (`:9091`) in containers:
 
 ```sh
 docker compose up --build -d --wait
@@ -59,23 +60,16 @@ docker compose --profile observability up --build -d --wait
 
 RustFS exposes its web console on `http://localhost:9001` (`rustfsadmin` / `rustfsadmin` by default). Stop services with `docker compose down` (add `-v` to wipe volumes).
 
-## Drizzle workflow and PostgreSQL cutover
+## Drizzle PostgreSQL 17 and PGlite workflow
 
-Schema files live in `src/infra/db/schema/` and SQL migrations live in `src/infra/db/migrations/`.
+Schema files live in `src/infra/db/schema/` (`pgTable`, `casing: "snake_case"`, `timestamptz(3)`, native `boolean`, text UUIDv4 primary keys) and SQL migrations live in `src/infra/db/migrations/` ([ADR-0014](./adr/0014-postgresql-17-and-lazy-pglite-persistence.md)).
 
 1. Edit or add tables in `src/infra/db/schema/` using `uuidPk()` and `timestamps()` from `src/infra/db/helpers.ts`.
 2. Generate committed SQL migrations: `pnpm db:generate`.
 3. Apply migrations to `DATABASE_URL`: `pnpm db:migrate`.
 4. Seed default dev accounts (`admin@example.com` / `AdminPassword123!` and `user@example.com` / `UserPassword123!`): `pnpm db:seed`. In `NODE_ENV=production`, `src/infra/db/seed.ts` refuses to run unless `--force` is passed (`pnpm db:seed -- --force`).
 
-### PostgreSQL cutover path
-
-Per [ADR-0003](./adr/0003-database-portability-and-migrations.md), `src/modules/` has zero Drizzle imports so switching from SQLite/libSQL to PostgreSQL stays isolated to `src/infra/`:
-
-1. Replace `@libsql/client` with a PostgreSQL driver (`pg` or `postgres`) and update `src/infra/db/client.ts`, `src/infra/db/migrate.ts`, and `drizzle.config.ts` (`dialect: "postgresql"`).
-2. Convert `src/infra/db/helpers.ts` and `src/infra/db/schema/*.ts` from `sqliteTable` to `pgTable` (`uuid` / `text`, `timestamp({ withTimezone: true, mode: "date" })`, and `boolean`), keeping `casing: "snake_case"` and `.returning({ id })`.
-3. Update `drizzleAdapter(db, { provider: "pg", schema })` in `src/infra/auth/index.ts`.
-4. Reset `src/infra/db/migrations/` and run `pnpm db:generate` to emit a clean PostgreSQL baseline (`normalizeDbError` in `src/infra/db/errors.ts` already maps PostgreSQL codes `23505`, `23503`, `23502`, and `23514`).
+At runtime, `createDb(env)` uses `pg.Pool` (`drizzle-orm/node-postgres`) for `postgres://` and `postgresql://` URLs. In `NODE_ENV=test` (when `DATABASE_URL=:memory:`), `createDb(env)` dynamically loads dev-only `@electric-sql/pglite` behind a lazy proxy so unit tests run real PostgreSQL 17 SQL and migrations without Docker and without hanging under `vi.useFakeTimers()`. Production builds (`pnpm install --prod`) omit `@electric-sql/pglite`, so requesting `:memory:` in production fails fast with an explicit error.
 
 ## New Feature Module checklist
 
@@ -95,19 +89,19 @@ Use `src/modules/tasks/` and `src/modules/files/` as templates when adding `src/
 
 ## Testing and verification
 
-| Command                 | Scope                                                              | Notes                                                                                                                     |
-| ----------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm test`             | Unit project (`src/**/*.test.ts`)                                  | Runs in parallel (`fileParallelism: true`) with isolated `:memory:` libSQL + `migrateDatabase` and zero external services |
-| `pnpm test:watch`       | Unit project in watch mode                                         | Re-runs unit specs on edit                                                                                                |
-| `pnpm test:coverage`    | Unit project with V8 coverage                                      | Writes `text` and `lcov` reports                                                                                          |
-| `pnpm test:integration` | Integration project (`tests/integration/**/*.integration.test.ts`) | Fails loudly if Compose `redis`, `s3`, or `s3-init` is unavailable (`tests/integration/env.ts`)                           |
-| `pnpm typecheck`        | TypeScript check (`tsc --noEmit`)                                  | Verifies strict types including `AppType` RPC inference                                                                   |
-| `pnpm lint`             | ESLint (`eslint .`)                                                | Enforces formatting, sorted imports, `no-process-env`, and kebab-case filenames                                           |
-| `pnpm build`            | Production build (`tsconfig.build.json`)                           | Emits `dist/` excluding `*.test.ts`                                                                                       |
+| Command                 | Scope                                                              | Notes                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `pnpm test`             | Unit project (`src/**/*.test.ts`)                                  | Runs in parallel (`fileParallelism: true`) with isolated `:memory:` PGlite + `migrateDatabase` and zero Docker services |
+| `pnpm test:watch`       | Unit project in watch mode                                         | Re-runs unit specs on edit                                                                                              |
+| `pnpm test:coverage`    | Unit project with V8 coverage                                      | Writes `text` and `lcov` reports                                                                                        |
+| `pnpm test:integration` | Integration project (`tests/integration/**/*.integration.test.ts`) | Fails loudly if Compose `postgres`, `redis`, `s3`, or `s3-init` is unavailable (`tests/integration/env.ts`)             |
+| `pnpm typecheck`        | TypeScript check (`tsc --noEmit`)                                  | Verifies strict types including `AppType` RPC inference                                                                 |
+| `pnpm lint`             | ESLint (`eslint .`)                                                | Enforces formatting, sorted imports, `no-process-env`, and kebab-case filenames                                         |
+| `pnpm build`            | Production build (`tsconfig.build.json`)                           | Emits `dist/` excluding `*.test.ts`                                                                                     |
 
-Key testing utilities and patterns ([ADR-0011](./adr/0011-testing-strategy-and-contract-suites.md)):
+Key testing utilities and patterns ([ADR-0011](./adr/0011-testing-strategy-and-contract-suites.md), [ADR-0014](./adr/0014-postgresql-17-and-lazy-pglite-persistence.md)):
 
-- **`createTestApp(overrides?)` (`tests/helpers/test-app.ts`).** Builds the real `createApp(container)` over `:memory:` libSQL, calls `registerModuleJobs(container)`, and returns `{ app, client, container, env, seedUser, seedAdmin, seedBannedUser, cleanup }`.
+- **`createTestApp(overrides?)` (`tests/helpers/test-app.ts`).** Builds the real `createApp(container)` over lazy `:memory:` PGlite, calls `registerModuleJobs(container)`, and returns `{ app, client, container, env, seedUser, seedAdmin, seedBannedUser, cleanup }`.
 - **Buffered jobs.** In `NODE_ENV=test`, `MemoryQueueAdapter` buffers enqueued jobs until tests call `await container.queue.drain()`.
 - **SSE helper (`tests/helpers/sse.ts`).** `readSseEvents(res, { count, timeoutMs, ignoreEvents })` parses `text/event-stream` responses from `app.request(...)` or live HTTP servers without external dependencies.
 - **`Contract Suite`s (`tests/contracts/`).** `defineCacheContract`, `defineRateLimiterContract`, `defineQueueContract`, `definePubSubContract`, `defineStorageContract`, `registerTaskRepositoryContractSuite`, and `registerFileRepositoryContractSuite` verify memory/local adapters in `pnpm test` and Redis/BullMQ/S3 adapters in `pnpm test:integration`.
@@ -291,7 +285,7 @@ export async function subscribeTasksWithBearer(options: SubscribeBearerOptions):
 
 ## Environment variable reference
 
-All 36 environment variables validated by `EnvSchema` in [src/env.ts](../src/env.ts):
+All 35 environment variables validated by `EnvSchema` in [src/env.ts](../src/env.ts):
 
 ### Core and HTTP
 
@@ -306,10 +300,9 @@ All 36 environment variables validated by `EnvSchema` in [src/env.ts](../src/env
 
 ### Database
 
-| Variable              | Type / values                                           | Default                                                       | Notes                                                        |
-| --------------------- | ------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------ |
-| `DATABASE_URL`        | `:memory:` or `file:`, `libsql:`, `http:`, `https:` URL | `:memory:` (`test`), `file:dev.db` (`dev`), required (`prod`) | Local `file:` enables WAL and `busy_timeout = 5000`          |
-| `DATABASE_AUTH_TOKEN` | Non-empty string                                        | Unset                                                         | Required in `production` for `libsql://` and `https://` URLs |
+| Variable       | Type / values                                     | Default                                                                                   | Notes                                                                                    |
+| -------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `DATABASE_URL` | `:memory:` or `postgres://` / `postgresql://` URL | `:memory:` (`test`), `postgresql://app:app@localhost:5432/app` (`dev`), required (`prod`) | Uses `node-postgres` for PostgreSQL URLs and dev-only lazy-proxied PGlite for `:memory:` |
 
 ### Authentication
 
