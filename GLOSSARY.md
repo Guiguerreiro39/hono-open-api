@@ -51,3 +51,7 @@ _Avoid_: Version bump, release commit, changeset
 **Coding Standards**:
 The human-judgement backend engineering checklist in `CODING_STANDARDS.md` covering invariants automated linters cannot enforce—persisted-JSON schema evolution, bounded concurrency cancellation, reservation symmetry, optimistic async job predicates, and metric reconciliation—used during code review and adversarial audits.
 _Avoid_: Style guide, lint rules, formatting rules
+
+**Contract Dump**:
+The port-free CLI script (`pnpm openapi:dump` in `src/scripts/openapi-dump.ts`) that assembles the `createApp` `Composition Root` with silent logging, test environment defaults, and inert stub `Adapter`s for every `PlatformDeps` `Port` and repository, invokes `GET /doc` in-process, and emits formatted OpenAPI 3.1 JSON to stdout without opening a socket or connecting to external services.
+_Avoid_: OpenAPI snapshot, static spec, schema export server
