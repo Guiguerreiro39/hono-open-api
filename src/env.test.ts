@@ -441,6 +441,57 @@ describe("parseEnv", () => {
     expect(() => parseEnv({ NODE_ENV: "test", SHUTDOWN_DRAIN_DELAY_MS: "abc" })).toThrow(EnvValidationError);
   });
 
+  it("validates optional SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD as a pair", () => {
+    const defaults = parseEnv({ NODE_ENV: "test" });
+    expect(defaults.SEED_ADMIN_EMAIL).toBeUndefined();
+    expect(defaults.SEED_ADMIN_PASSWORD).toBeUndefined();
+
+    const blanks = parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: "   ",
+      SEED_ADMIN_PASSWORD: "",
+    });
+    expect(blanks.SEED_ADMIN_EMAIL).toBeUndefined();
+    expect(blanks.SEED_ADMIN_PASSWORD).toBeUndefined();
+
+    const configured = parseEnv({
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://app:secret@postgres:5432/app",
+      BETTER_AUTH_SECRET: "a-very-strong-secret-with-more-than-32-chars",
+      BETTER_AUTH_URL: "https://api.example.com",
+      REDIS_URL: "redis://redis:6379",
+      S3_BUCKET: "prod-uploads",
+      SEED_ADMIN_EMAIL: "  admin@example.com  ",
+      SEED_ADMIN_PASSWORD: "SuperSecretPassword123!",
+    });
+    expect(configured.SEED_ADMIN_EMAIL).toBe("admin@example.com");
+    expect(configured.SEED_ADMIN_PASSWORD).toBe("SuperSecretPassword123!");
+
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: "admin@example.com",
+      SEED_ADMIN_PASSWORD: undefined,
+    })).toThrow(EnvValidationError);
+
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: undefined,
+      SEED_ADMIN_PASSWORD: "SuperSecretPassword123!",
+    })).toThrow(EnvValidationError);
+
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: "not-an-email",
+      SEED_ADMIN_PASSWORD: "SuperSecretPassword123!",
+    })).toThrow(EnvValidationError);
+
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: "admin@example.com",
+      SEED_ADMIN_PASSWORD: "short",
+    })).toThrow(EnvValidationError);
+  });
+
   it("parses .env.example cleanly via EnvSchema, covers all Env keys, and boots with zero external services", async () => {
     const repoRoot = path.resolve(__dirname, "..");
     const rawExample = readFileSync(path.join(repoRoot, ".env.example"), "utf8");

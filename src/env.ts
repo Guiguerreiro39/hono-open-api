@@ -92,6 +92,8 @@ const RawEnvSchema = z.object({
       message: "Must be ':memory:' or a valid postgres:// or postgresql:// URL",
     }).optional(),
   ),
+  SEED_ADMIN_EMAIL: z.preprocess(emptyToUndefined, z.string().trim().pipe(z.email()).optional()),
+  SEED_ADMIN_PASSWORD: z.preprocess(emptyToUndefined, z.string().min(8).optional()),
   CORS_ORIGINS: z.union([z.string(), z.array(z.string())]).optional(),
   READINESS_TIMEOUT_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().default(2000)),
   METRICS_ENABLED: z.preprocess(parseBooleanEnv, z.boolean().default(true)),
@@ -150,6 +152,8 @@ export interface Env {
   PORT: number;
   LOG_LEVEL: z.infer<typeof LogLevelSchema>;
   DATABASE_URL: string;
+  SEED_ADMIN_EMAIL?: string;
+  SEED_ADMIN_PASSWORD?: string;
   CORS_ORIGINS: string[];
   READINESS_TIMEOUT_MS: number;
   METRICS_ENABLED: boolean;
@@ -303,6 +307,17 @@ export const EnvSchema = RawEnvSchema.transform((input, ctx): Env => {
     return z.NEVER;
   }
 
+  const hasSeedAdminEmail = input.SEED_ADMIN_EMAIL !== undefined;
+  const hasSeedAdminPassword = input.SEED_ADMIN_PASSWORD !== undefined;
+  if (hasSeedAdminEmail !== hasSeedAdminPassword) {
+    ctx.addIssue({
+      code: "custom",
+      path: [hasSeedAdminEmail ? "SEED_ADMIN_PASSWORD" : "SEED_ADMIN_EMAIL"],
+      message: "SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD must both be set or both be omitted",
+    });
+    return z.NEVER;
+  }
+
   const storageSigningSecret = input.STORAGE_SIGNING_SECRET ?? betterAuthSecret;
 
   return {
@@ -311,6 +326,8 @@ export const EnvSchema = RawEnvSchema.transform((input, ctx): Env => {
     PORT: input.PORT,
     LOG_LEVEL: logLevel,
     DATABASE_URL: databaseUrl,
+    SEED_ADMIN_EMAIL: input.SEED_ADMIN_EMAIL,
+    SEED_ADMIN_PASSWORD: input.SEED_ADMIN_PASSWORD,
     CORS_ORIGINS: corsOrigins,
     READINESS_TIMEOUT_MS: input.READINESS_TIMEOUT_MS,
     METRICS_ENABLED: input.METRICS_ENABLED,

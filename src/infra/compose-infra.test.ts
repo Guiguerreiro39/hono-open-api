@@ -241,4 +241,85 @@ describe("compose infra scaffold", () => {
     expect(grafanaDatasource).toContain("type: prometheus");
     expect(grafanaDatasource).toContain("http://prometheus:9090");
   });
+
+  it("defines a Coolify production Compose reference with one-shot migrate/seed, internal networking, health checks, and stop grace periods", () => {
+    const coolifyYaml = readFileSync(path.join(REPO_ROOT, "docker-compose.coolify.yml"), "utf8");
+
+    expect(coolifyYaml).toContain("NODE_ENV: production");
+    expect(coolifyYaml).toContain("APP_IMAGE:?");
+    expect(coolifyYaml).toContain("DATABASE_URL:?");
+    expect(coolifyYaml).toContain("REDIS_URL:?");
+    expect(coolifyYaml).toContain("BETTER_AUTH_SECRET:?");
+    expect(coolifyYaml).toContain("BETTER_AUTH_URL:?");
+    expect(coolifyYaml).toContain("S3_BUCKET:?");
+    expect(coolifyYaml).not.toContain("dev-only-");
+
+    const migrateBlock = extractServiceBlock(coolifyYaml, "migrate");
+    expect(migrateBlock).toContain("exclude_from_hc: true");
+    expect(migrateBlock).toMatch(/restart:\s+"?no"?/);
+    expect(migrateBlock).toContain("dist/src/infra/db/migrate.js");
+    expect(migrateBlock).toContain("dist/src/infra/db/seed.js --if-configured");
+    expect(migrateBlock).toContain("SEED_ADMIN_EMAIL:");
+    expect(migrateBlock).toContain("SEED_ADMIN_PASSWORD:");
+    expect(migrateBlock).toContain("internal");
+
+    const apiBlock = extractServiceBlock(coolifyYaml, "api");
+    expect(apiBlock).toContain("migrate:");
+    expect(apiBlock).toContain("service_completed_successfully");
+    expect(apiBlock).toContain("stop_grace_period: 15s");
+    expect(apiBlock).toContain("http://127.0.0.1:9999/ready");
+    expect(apiBlock).toContain("expose:");
+    expect(apiBlock).not.toMatch(/^\s+ports:/m);
+    expect(apiBlock).toContain("internal");
+    expect(apiBlock).not.toContain("SEED_ADMIN_PASSWORD");
+
+    const workerBlock = extractServiceBlock(coolifyYaml, "worker");
+    expect(workerBlock).toContain("dist/src/worker.js");
+    expect(workerBlock).toContain("WORKER_METRICS_PORT: \"9091\"");
+    expect(workerBlock).toContain("migrate:");
+    expect(workerBlock).toContain("service_completed_successfully");
+    expect(workerBlock).toContain("stop_grace_period: 15s");
+    expect(workerBlock).toContain("http://127.0.0.1:9091/health");
+    expect(workerBlock).toContain("internal");
+    expect(workerBlock).not.toContain("SEED_ADMIN_PASSWORD");
+
+    expect(coolifyYaml).toMatch(/^networks:\n {2}internal:/m);
+
+    const parsedCoolifyEnv = parseEnv({
+      NODE_ENV: "production",
+      APP_NAME: "Hono OpenAPI Starter",
+      PORT: "9999",
+      LOG_LEVEL: "info",
+      DATABASE_URL: "postgresql://app:secret@postgres.internal:5432/app",
+      REDIS_URL: "redis://redis.internal:6379",
+      CACHE_PREFIX: "app",
+      TRUST_PROXY: "true",
+      RATE_LIMIT_ENABLED: "true",
+      CORS_ORIGINS: "",
+      BETTER_AUTH_SECRET: "a-very-long-and-secure-production-secret-32chars",
+      BETTER_AUTH_URL: "https://api.example.com",
+      STORAGE_DRIVER: "s3",
+      S3_BUCKET: "prod-uploads",
+      S3_REGION: "us-east-1",
+      S3_ENDPOINT: "",
+      S3_PUBLIC_ENDPOINT: "",
+      S3_ACCESS_KEY_ID: "",
+      S3_SECRET_ACCESS_KEY: "",
+      S3_FORCE_PATH_STYLE: "false",
+      METRICS_ENABLED: "true",
+      METRICS_TOKEN: "",
+      SHUTDOWN_TIMEOUT_MS: "10000",
+      SHUTDOWN_DRAIN_DELAY_MS: "2000",
+      WORKER_CONCURRENCY: "5",
+      WORKER_SHUTDOWN_TIMEOUT_MS: "10000",
+      SEED_ADMIN_EMAIL: "",
+      SEED_ADMIN_PASSWORD: "",
+    });
+    expect(parsedCoolifyEnv.NODE_ENV).toBe("production");
+    expect(parsedCoolifyEnv.TRUST_PROXY).toBe(true);
+    expect(parsedCoolifyEnv.CORS_ORIGINS).toEqual([]);
+    expect(parsedCoolifyEnv.SEED_ADMIN_EMAIL).toBeUndefined();
+    expect(parsedCoolifyEnv.SEED_ADMIN_PASSWORD).toBeUndefined();
+    expect(parsedCoolifyEnv.SHUTDOWN_DRAIN_DELAY_MS).toBe(2000);
+  });
 });
