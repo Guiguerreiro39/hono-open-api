@@ -10,7 +10,7 @@ Production-ready Node.js backend starter built on Hono, Zod OpenAPI, Better Auth
 
 ## Included stack
 
-- HTTP and OpenAPI 3.0.0: [hono](https://hono.dev/) and [@hono/zod-openapi](https://github.com/honojs/middleware/tree/main/packages/zod-openapi) with typed RPC `AppType`
+- HTTP and OpenAPI 3.1.0: [hono](https://hono.dev/) and [@hono/zod-openapi](https://github.com/honojs/middleware/tree/main/packages/zod-openapi) with typed RPC `AppType`
 - API reference UI: [@scalar/hono-api-reference](https://github.com/scalar/scalar/tree/main/packages/hono-api-reference) combining `/doc` and Better Auth schemas
 - Authentication and RBAC: [better-auth](https://www.better-auth.com/) (`admin`, `bearer`, `openAPI`) behind `AuthPort`
 - Database and migrations: [drizzle-orm](https://orm.drizzle.team/) with `@libsql/client` (SQLite/libSQL) and SQL migrations
@@ -60,6 +60,7 @@ This starts `redis`, RustFS `s3` (console on `http://localhost:9001`), `s3-init`
 | `pnpm db:generate`      | Generate Drizzle SQL migrations from `src/infra/db/schema/` |
 | `pnpm db:migrate`       | Apply SQL migrations to `DATABASE_URL`                      |
 | `pnpm db:seed`          | Seed default dev users (requires `--force` in `production`) |
+| `pnpm openapi:dump`     | Emit formatted OpenAPI 3.1.0 JSON to stdout port-free       |
 
 ## Endpoint groups
 

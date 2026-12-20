@@ -47,3 +47,7 @@ _Avoid_: Deploy, build, npm publish
 **Release PR**:
 The pull request that proposes the next Release and waits for a human to merge it.
 _Avoid_: Version bump, release commit, changeset
+
+**Contract Dump**:
+The port-free CLI script (`pnpm openapi:dump` in `src/scripts/openapi-dump.ts`) that assembles the `createApp` `Composition Root` with silent logging, test environment defaults, and inert stub `Adapter`s for every `PlatformDeps` `Port` and repository, invokes `GET /doc` in-process, and emits formatted OpenAPI 3.1 JSON to stdout without opening a socket or connecting to external services.
+_Avoid_: OpenAPI snapshot, static spec, schema export server

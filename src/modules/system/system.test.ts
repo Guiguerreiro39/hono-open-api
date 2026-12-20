@@ -33,7 +33,7 @@ describe("system module", () => {
     expect(Number.isNaN(Date.parse(healthBody.timestamp))).toBe(false);
   });
 
-  it("serves OpenAPI 3.0.0 spec on GET /doc with securitySchemes", async () => {
+  it("serves OpenAPI 3.1.0 spec on GET /doc with securitySchemes", async () => {
     const ctx = await createTestApp({ APP_NAME: "My API" });
     cleanups.push(ctx.cleanup);
 
@@ -41,7 +41,7 @@ describe("system module", () => {
     expect(res.status).toBe(200);
 
     const doc = await res.json();
-    expect(doc.openapi).toBe("3.0.0");
+    expect(doc.openapi).toBe("3.1.0");
     expect(doc.info.title).toBe("My API");
     expect(doc.components?.securitySchemes).toMatchObject({
       bearerAuth: { type: "http", scheme: "bearer" },

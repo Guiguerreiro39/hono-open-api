@@ -95,15 +95,16 @@ Use `src/modules/tasks/` and `src/modules/files/` as templates when adding `src/
 
 ## Testing and verification
 
-| Command                 | Scope                                                              | Notes                                                                                                                     |
-| ----------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm test`             | Unit project (`src/**/*.test.ts`)                                  | Runs in parallel (`fileParallelism: true`) with isolated `:memory:` libSQL + `migrateDatabase` and zero external services |
-| `pnpm test:watch`       | Unit project in watch mode                                         | Re-runs unit specs on edit                                                                                                |
-| `pnpm test:coverage`    | Unit project with V8 coverage                                      | Writes `text` and `lcov` reports                                                                                          |
-| `pnpm test:integration` | Integration project (`tests/integration/**/*.integration.test.ts`) | Fails loudly if Compose `redis`, `s3`, or `s3-init` is unavailable (`tests/integration/env.ts`)                           |
-| `pnpm typecheck`        | TypeScript check (`tsc --noEmit`)                                  | Verifies strict types including `AppType` RPC inference                                                                   |
-| `pnpm lint`             | ESLint (`eslint .`)                                                | Enforces formatting, sorted imports, `no-process-env`, and kebab-case filenames                                           |
-| `pnpm build`            | Production build (`tsconfig.build.json`)                           | Emits `dist/` excluding `*.test.ts`                                                                                       |
+| Command                 | Scope                                                               | Notes                                                                                                                     |
+| ----------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm test`             | Unit project (`src/**/*.test.ts`)                                   | Runs in parallel (`fileParallelism: true`) with isolated `:memory:` libSQL + `migrateDatabase` and zero external services |
+| `pnpm test:watch`       | Unit project in watch mode                                          | Re-runs unit specs on edit                                                                                                |
+| `pnpm test:coverage`    | Unit project with V8 coverage                                       | Writes `text` and `lcov` reports                                                                                          |
+| `pnpm test:integration` | Integration project (`tests/integration/**/*.integration.test.ts`)  | Fails loudly if Compose `redis`, `s3`, or `s3-init` is unavailable (`tests/integration/env.ts`)                           |
+| `pnpm typecheck`        | TypeScript check (`tsc --noEmit`)                                   | Verifies strict types including `AppType` RPC inference                                                                   |
+| `pnpm lint`             | ESLint (`eslint .`)                                                 | Enforces formatting, sorted imports, `no-process-env`, and kebab-case filenames                                           |
+| `pnpm build`            | Production build (`tsconfig.build.json`)                            | Emits `dist/` excluding `*.test.ts`                                                                                       |
+| `pnpm openapi:dump`     | Port-free OpenAPI **Contract Dump** (`src/scripts/openapi-dump.ts`) | Boots `createApp` with inert stub `Adapter`s and prints OpenAPI 3.1.0 JSON to stdout without DB, Redis, S3, or ports      |
 
 Key testing utilities and patterns ([ADR-0011](./adr/0011-testing-strategy-and-contract-suites.md)):
 
@@ -112,6 +113,22 @@ Key testing utilities and patterns ([ADR-0011](./adr/0011-testing-strategy-and-c
 - **SSE helper (`tests/helpers/sse.ts`).** `readSseEvents(res, { count, timeoutMs, ignoreEvents })` parses `text/event-stream` responses from `app.request(...)` or live HTTP servers without external dependencies.
 - **`Contract Suite`s (`tests/contracts/`).** `defineCacheContract`, `defineRateLimiterContract`, `defineQueueContract`, `definePubSubContract`, `defineStorageContract`, `registerTaskRepositoryContractSuite`, and `registerFileRepositoryContractSuite` verify memory/local adapters in `pnpm test` and Redis/BullMQ/S3 adapters in `pnpm test:integration`.
 - **Migration drift check.** CI runs `pnpm db:generate` and asserts `git diff --exit-code src/infra/db/migrations` and no untracked migration files.
+
+## OpenAPI Contract Dump and port-free client sync
+
+Use the **Contract Dump** script (`pnpm openapi:dump`) to export the OpenAPI 3.1.0 specification without starting an HTTP listener, opening a port, or provisioning a database, Redis, or S3 bucket. `src/scripts/openapi-dump.ts` builds the real `createApp` **Composition Root** with `EnvSchema` test defaults, a silent Pino logger, and inert stub **Adapter**s for every `PlatformDeps` **Port** and module repository, then invokes `GET /doc` in-process.
+
+Because `pnpm` prints a command banner to stdout by default, pass `--silent` (`-s`) when piping or redirecting JSON:
+
+```sh
+# Inspect formatted OpenAPI 3.1.0 JSON on stdout
+pnpm --silent openapi:dump
+
+# Sync a client repository's OpenAPI contract from a sibling checkout (zero running servers)
+pnpm --dir ../hono-open-api --silent openapi:dump > openapi.json
+```
+
+Client repositories (web or mobile apps running `openapi-typescript`, Orval, Hey API, or similar generators) can call `pnpm --dir <api-repo> --silent openapi:dump` inside their `sync:api` script or CI contract-drift check, including inside sandboxed environments that forbid binding TCP ports. `hono-open-api` intentionally does not commit a duplicate static `openapi.json` file; the `verify` CI job runs `pnpm --silent openapi:dump` on every push and pull request and asserts valid OpenAPI 3.1.0 output containing all registered routes and security schemes.
 
 ## SSE client recipes
 

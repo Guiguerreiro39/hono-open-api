@@ -128,7 +128,7 @@ export function createApp(deps: PlatformDeps & {
 
   const withDocsAndAuth = $(
     base
-      .doc("/doc", () => createOpenAPIDocumentConfig(deps.env.APP_NAME))
+      .doc31("/doc", () => createOpenAPIDocumentConfig(deps.env.APP_NAME))
       .get(
         "/reference",
         Scalar({
