@@ -1,0 +1,81 @@
+name: Deploy to Coolify
+
+on:
+  workflow_call:
+    inputs:
+      force:
+        description: Force Coolify to rebuild/redeploy without cache
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      COOLIFY_WEBHOOK_URL:
+        required: false
+      COOLIFY_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Force Coolify to rebuild/redeploy without cache
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-coolify
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Trigger Coolify Deployment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Coolify deploy webhook
+        env:
+          COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_WEBHOOK_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          FORCE_REBUILD: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${COOLIFY_WEBHOOK_URL}" && -z "${COOLIFY_TOKEN}" ]]; then
+            echo "::notice::Skipping Coolify deploy: COOLIFY_WEBHOOK_URL and COOLIFY_TOKEN secrets are not configured."
+            exit 0
+          fi
+
+          if [[ -z "${COOLIFY_WEBHOOK_URL}" || -z "${COOLIFY_TOKEN}" ]]; then
+            echo "::error::Misconfigured Coolify deploy secrets: COOLIFY_WEBHOOK_URL and COOLIFY_TOKEN must either both be set or both be unset."
+            exit 1
+          fi
+
+          WEBHOOK_URL="${COOLIFY_WEBHOOK_URL}"
+          if [[ "${FORCE_REBUILD}" == "true" ]]; then
+            WEBHOOK_URL="$(node -e '
+              const url = new URL(process.env.COOLIFY_WEBHOOK_URL);
+              url.searchParams.set("force", "true");
+              process.stdout.write(url.toString());
+            ')"
+          fi
+
+          RESPONSE_FILE="$(mktemp)"
+          trap 'rm -f "${RESPONSE_FILE}"' EXIT
+
+          HTTP_STATUS="$(curl --silent --show-error --location \
+            --connect-timeout 15 --max-time 60 \
+            --request POST \
+            --header "Authorization: Bearer ${COOLIFY_TOKEN}" \
+            --output "${RESPONSE_FILE}" \
+            --write-out "%{http_code}" \
+            "${WEBHOOK_URL}")"
+
+          if [[ "${HTTP_STATUS}" -lt 200 || "${HTTP_STATUS}" -ge 300 ]]; then
+            echo "::error::Coolify deploy webhook failed with HTTP ${HTTP_STATUS}."
+            cat "${RESPONSE_FILE}"
+            echo ""
+            exit 1
+          fi
+
+          echo "Coolify deploy webhook accepted (HTTP ${HTTP_STATUS})."

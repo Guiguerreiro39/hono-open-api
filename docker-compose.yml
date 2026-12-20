@@ -1,13 +1,13 @@
 x-app-env: &app-env
   NODE_ENV: production
   PORT: "9999"
-  DATABASE_URL: file:/data/app.db
+  DATABASE_URL: postgresql://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app}@postgres:5432/${POSTGRES_DB:-app}
   REDIS_URL: redis://redis:6379
   STORAGE_DRIVER: s3
   S3_ENDPOINT: http://s3:9000
   S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
   S3_FORCE_PATH_STYLE: "true"
-  # Dev-only defaults for local Compose; override BETTER_AUTH_SECRET, BETTER_AUTH_URL, and S3 credentials outside local dev.
+  # Dev-only defaults for local Compose; override BETTER_AUTH_SECRET, BETTER_AUTH_URL, POSTGRES_*, and S3 credentials outside local dev.
   BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-dev-only-compose-secret-change-in-production-32c}
   BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:9999}
   S3_BUCKET: ${S3_BUCKET:-app-uploads}
@@ -16,6 +16,23 @@ x-app-env: &app-env
   S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-rustfsadmin}
 
 services:
+  postgres:
+    image: postgres:17-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app}
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U ${POSTGRES_USER:-app} -d ${POSTGRES_DB:-app}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
   redis:
     image: redis:7-alpine
     command: [redis-server, --appendonly, yes]
@@ -82,8 +99,9 @@ services:
     restart: no
     environment:
       <<: *app-env
-    volumes:
-      - db_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   api:
     image: hono-open-api-starter:local
@@ -92,13 +110,13 @@ services:
       - "9999:9999"
     environment:
       <<: *app-env
-    volumes:
-      - db_data:/data
     depends_on:
       migrate:
         condition: service_completed_successfully
       s3-init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     stop_grace_period: 15s
@@ -116,13 +134,13 @@ services:
     environment:
       <<: *app-env
       WORKER_METRICS_PORT: "9091"
-    volumes:
-      - db_data:/data
     depends_on:
       migrate:
         condition: service_completed_successfully
       s3-init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     stop_grace_period: 15s
@@ -163,8 +181,8 @@ services:
       - prometheus
 
 volumes:
+  postgres_data:
   redis_data:
   s3_data:
-  db_data:
   prometheus_data:
   grafana_data:

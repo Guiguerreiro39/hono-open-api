@@ -11,9 +11,9 @@ const StorageDriverSchema = z.enum(["memory", "local", "s3"]);
 
 export type StorageDriver = z.infer<typeof StorageDriverSchema>;
 
-const ALLOWED_DB_PROTOCOLS = new Set(["file:", "libsql:", "http:", "https:"]);
-const REMOTE_DB_PROTOCOLS = new Set(["libsql:", "https:"]);
+const ALLOWED_DB_PROTOCOLS = new Set(["postgres:", "postgresql:"]);
 const ALLOWED_REDIS_PROTOCOLS = new Set(["redis:", "rediss:"]);
+const DEFAULT_DEV_DATABASE_URL = "postgresql://app:app@localhost:5432/app";
 
 const DEFAULT_LOG_LEVEL_BY_ENV: Record<z.infer<typeof NodeEnvSchema>, z.infer<typeof LogLevelSchema>> = {
   development: "debug",
@@ -37,26 +37,7 @@ function isValidDatabaseUrl(value: string): boolean {
   }
   try {
     const parsed = new URL(value);
-    if (!ALLOWED_DB_PROTOCOLS.has(parsed.protocol)) {
-      return false;
-    }
-    if (parsed.protocol === "file:") {
-      return value.length > "file:".length;
-    }
-    return parsed.hostname.length > 0;
-  }
-  catch {
-    return false;
-  }
-}
-
-function isRemoteDatabaseUrl(value: string): boolean {
-  if (value === ":memory:") {
-    return false;
-  }
-  try {
-    const parsed = new URL(value);
-    return REMOTE_DB_PROTOCOLS.has(parsed.protocol);
+    return ALLOWED_DB_PROTOCOLS.has(parsed.protocol) && parsed.hostname.length > 0;
   }
   catch {
     return false;
@@ -108,10 +89,11 @@ const RawEnvSchema = z.object({
   DATABASE_URL: z.preprocess(
     emptyToUndefined,
     z.string().trim().refine(isValidDatabaseUrl, {
-      message: "Must be ':memory:' or a valid file:, libsql:, http:, or https: URL",
+      message: "Must be ':memory:' or a valid postgres:// or postgresql:// URL",
     }).optional(),
   ),
-  DATABASE_AUTH_TOKEN: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  SEED_ADMIN_EMAIL: z.preprocess(emptyToUndefined, z.string().trim().pipe(z.email()).optional()),
+  SEED_ADMIN_PASSWORD: z.preprocess(emptyToUndefined, z.string().min(8).optional()),
   CORS_ORIGINS: z.union([z.string(), z.array(z.string())]).optional(),
   READINESS_TIMEOUT_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().default(2000)),
   METRICS_ENABLED: z.preprocess(parseBooleanEnv, z.boolean().default(true)),
@@ -170,7 +152,8 @@ export interface Env {
   PORT: number;
   LOG_LEVEL: z.infer<typeof LogLevelSchema>;
   DATABASE_URL: string;
-  DATABASE_AUTH_TOKEN?: string;
+  SEED_ADMIN_EMAIL?: string;
+  SEED_ADMIN_PASSWORD?: string;
   CORS_ORIGINS: string[];
   READINESS_TIMEOUT_MS: number;
   METRICS_ENABLED: boolean;
@@ -211,7 +194,7 @@ export const EnvSchema = RawEnvSchema.transform((input, ctx): Env => {
     ?? (input.NODE_ENV === "test"
       ? ":memory:"
       : input.NODE_ENV === "development"
-        ? "file:dev.db"
+        ? DEFAULT_DEV_DATABASE_URL
         : undefined);
 
   if (!databaseUrl) {
@@ -219,15 +202,6 @@ export const EnvSchema = RawEnvSchema.transform((input, ctx): Env => {
       code: "custom",
       path: ["DATABASE_URL"],
       message: "DATABASE_URL is required when NODE_ENV is 'production'",
-    });
-    return z.NEVER;
-  }
-
-  if (input.NODE_ENV === "production" && isRemoteDatabaseUrl(databaseUrl) && !input.DATABASE_AUTH_TOKEN) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["DATABASE_AUTH_TOKEN"],
-      message: "DATABASE_AUTH_TOKEN is required in 'production' for libsql:// and https:// URLs",
     });
     return z.NEVER;
   }
@@ -333,6 +307,17 @@ export const EnvSchema = RawEnvSchema.transform((input, ctx): Env => {
     return z.NEVER;
   }
 
+  const hasSeedAdminEmail = input.SEED_ADMIN_EMAIL !== undefined;
+  const hasSeedAdminPassword = input.SEED_ADMIN_PASSWORD !== undefined;
+  if (hasSeedAdminEmail !== hasSeedAdminPassword) {
+    ctx.addIssue({
+      code: "custom",
+      path: [hasSeedAdminEmail ? "SEED_ADMIN_PASSWORD" : "SEED_ADMIN_EMAIL"],
+      message: "SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD must both be set or both be omitted",
+    });
+    return z.NEVER;
+  }
+
   const storageSigningSecret = input.STORAGE_SIGNING_SECRET ?? betterAuthSecret;
 
   return {
@@ -341,7 +326,8 @@ export const EnvSchema = RawEnvSchema.transform((input, ctx): Env => {
     PORT: input.PORT,
     LOG_LEVEL: logLevel,
     DATABASE_URL: databaseUrl,
-    DATABASE_AUTH_TOKEN: input.DATABASE_AUTH_TOKEN,
+    SEED_ADMIN_EMAIL: input.SEED_ADMIN_EMAIL,
+    SEED_ADMIN_PASSWORD: input.SEED_ADMIN_PASSWORD,
     CORS_ORIGINS: corsOrigins,
     READINESS_TIMEOUT_MS: input.READINESS_TIMEOUT_MS,
     METRICS_ENABLED: input.METRICS_ENABLED,

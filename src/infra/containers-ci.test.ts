@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -67,7 +68,7 @@ describe("docker packaging", () => {
     expect(dockerfile).toMatch(/^RUN .*pnpm install --prod --frozen-lockfile$/m);
     expect(dockerfile).toMatch(/^FROM node:24-slim AS runtime$/m);
     expect(dockerfile).toMatch(/^ENV NODE_ENV=production$/m);
-    expect(dockerfile).toContain("/data");
+    expect(dockerfile).not.toContain("/data");
     expect(dockerfile).toContain("node:node");
     expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/dist ./dist");
     expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/src/infra/db/migrations ./src/infra/db/migrations");
@@ -108,14 +109,28 @@ describe("github actions ci workflow", () => {
     expect(ciYaml).toContain("git diff --exit-code src/infra/db/migrations");
 
     expect(ciYaml).toMatch(/^ {2}integration:$/m);
-    expect(ciYaml).toContain("docker compose up -d --wait redis s3 s3-init");
+    expect(ciYaml).toContain("docker compose up -d --wait postgres redis s3 s3-init");
     expect(ciYaml).toContain("pnpm test:integration");
     expect(ciYaml).toContain("if: always()");
     expect(ciYaml).toContain("docker compose down");
 
     expect(ciYaml).toMatch(/^ {2}docker:$/m);
+    expect(ciYaml).toContain("docker-compose.coolify.yml");
     expect(ciYaml).toContain("docker build");
     expect(ciYaml).not.toContain("docker push");
+  });
+
+  it("documents Coolify production deployment runbook with secrets, compose stack, and conditional seeding", () => {
+    const runbook = readFileSync(path.join(REPO_ROOT, "docs/coolify-deployment.md"), "utf8");
+
+    expect(runbook).toContain("docker-compose.coolify.yml");
+    expect(runbook).toContain("exclude_from_hc: true");
+    expect(runbook).toContain("SEED_ADMIN_EMAIL");
+    expect(runbook).toContain("SEED_ADMIN_PASSWORD");
+    expect(runbook).toContain("--if-configured");
+    expect(runbook).toContain("COOLIFY_WEBHOOK_URL");
+    expect(runbook).toContain("COOLIFY_TOKEN");
+    expect(runbook).toContain("deploy-coolify.yml");
   });
 });
 
@@ -256,6 +271,175 @@ describe("release pipeline", () => {
     expect(content).toContain("cache-to: type=gha,mode=max");
     expect(content).toContain("actions/attest-build-provenance@v2");
     expect(content).toContain("push-to-registry: true");
+  });
+
+  it("chains an opt-in reusable Coolify deploy workflow after Release image publication", () => {
+    const releaseYaml = readFileSync(path.join(REPO_ROOT, ".github/workflows/release.yml"), "utf8");
+    const deployYaml = readFileSync(path.join(REPO_ROOT, ".github/workflows/deploy-coolify.yml"), "utf8");
+
+    expect(releaseYaml).toMatch(/^ {2}deploy-coolify:$/m);
+    expect(releaseYaml).toContain("needs: [release, publish-container]");
+    expect(releaseYaml).toContain("uses: ./.github/workflows/deploy-coolify.yml");
+    expect(releaseYaml).toContain("secrets: inherit");
+
+    expect(deployYaml).toContain("workflow_call:");
+    expect(deployYaml).toContain("workflow_dispatch:");
+    expect(deployYaml).toMatch(/force:\n(?: {8}.+\n)+/);
+    expect(deployYaml).toContain("type: boolean");
+    expect(deployYaml).toContain("default: false");
+    expect(deployYaml).toContain("cancel-in-progress: false");
+    expect(deployYaml).toContain(`COOLIFY_WEBHOOK_URL: \${` + `{ secrets.COOLIFY_WEBHOOK_URL }}`);
+    expect(deployYaml).toContain(`COOLIFY_TOKEN: \${` + `{ secrets.COOLIFY_TOKEN }}`);
+    expect(deployYaml).toContain("::notice::");
+    expect(deployYaml).toContain("Authorization: Bearer $" + "{COOLIFY_TOKEN}");
+    expect(deployYaml).toContain("--request POST");
+    expect(deployYaml).toContain("searchParams.set(\"force\", \"true\")");
+    expect(deployYaml).toContain("::error::");
+    expect(deployYaml).toContain("exit 1");
+    expect(deployYaml).not.toMatch(/run:\s*\|[\s\S]*?\$\{\{\s*secrets\./);
+  });
+
+  it("executes the deploy-coolify.yml webhook script cleanly across secret states and force=true URL rewrites", () => {
+    const deployYaml = readFileSync(path.join(REPO_ROOT, ".github/workflows/deploy-coolify.yml"), "utf8");
+    const runMatch = deployYaml.match(/run:\s*\|\r?\n([\s\S]+)$/);
+    expect(runMatch).toBeTruthy();
+
+    const scriptLines = (runMatch?.[1] ?? "").split(/\r?\n/);
+    const nonEmptyIndent = scriptLines
+      .filter(line => line.trim().length > 0)
+      .reduce((min, line) => Math.min(min, line.match(/^ */)?.[0].length ?? 0), Number.POSITIVE_INFINITY);
+    const scriptBody = scriptLines
+      .map(line => (line.trim().length > 0 ? line.slice(nonEmptyIndent) : ""))
+      .join("\n");
+
+    const tempDir = mkdtempSync(path.join(tmpdir(), "deploy-coolify-test-"));
+    try {
+      const binDir = path.join(tempDir, "bin");
+      const curlLog = path.join(tempDir, "curl-args.log");
+      const stubCurlPath = path.join(binDir, "curl");
+      spawnSync("mkdir", ["-p", binDir]);
+
+      writeFileSync(
+        stubCurlPath,
+        [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          "out_file=\"\"",
+          "args=()",
+          "while [[ $# -gt 0 ]]; do",
+          "  if [[ \"$1\" == \"--output\" ]]; then",
+          "    out_file=\"$2\"",
+          "    args+=(\"$1\" \"$2\")",
+          "    shift 2",
+          "  else",
+          "    args+=(\"$1\")",
+          "    shift",
+          "  fi",
+          "done",
+          `printf '%s\\n' "\${args[@]}" > "${curlLog}"`,
+          "if [[ -n \"$out_file\" ]]; then",
+          "  printf '%s' \"$STUB_CURL_BODY\" > \"$out_file\"",
+          "fi",
+          "printf '%s' \"$STUB_CURL_STATUS\"",
+        ].join("\n"),
+        "utf8",
+      );
+      chmodSync(stubCurlPath, 0o755);
+
+      const runDeployScript = (overrides: Record<string, string>) => {
+        rmSync(curlLog, { force: true });
+        return spawnSync("bash", ["-c", scriptBody], {
+          env: {
+            // eslint-disable-next-line node/no-process-env -- inject stub curl ahead of PATH for workflow script test
+            PATH: `${binDir}:${process.env.PATH ?? ""}`,
+            COOLIFY_WEBHOOK_URL: "",
+            COOLIFY_TOKEN: "",
+            FORCE_REBUILD: "false",
+            STUB_CURL_STATUS: "200",
+            STUB_CURL_BODY: "{\"ok\":true}",
+            ...overrides,
+          },
+          encoding: "utf8",
+        });
+      };
+
+      // Both secrets unset -> skip cleanly with ::notice::
+      const bothUnset = runDeployScript({});
+      expect(bothUnset.status).toBe(0);
+      expect(bothUnset.stdout).toContain("::notice::");
+      expect(existsSync(curlLog)).toBe(false);
+
+      // Half-configured secrets -> fail fast with ::error::
+      const onlyUrl = runDeployScript({
+        COOLIFY_WEBHOOK_URL: "https://coolify.example.com/api/v1/deploy?uuid=abc",
+      });
+      expect(onlyUrl.status).toBe(1);
+      expect(onlyUrl.stdout).toContain("::error::");
+      expect(existsSync(curlLog)).toBe(false);
+
+      const onlyToken = runDeployScript({
+        COOLIFY_TOKEN: "secret-token",
+      });
+      expect(onlyToken.status).toBe(1);
+      expect(onlyToken.stdout).toContain("::error::");
+      expect(existsSync(curlLog)).toBe(false);
+
+      // Standard deploy (FORCE_REBUILD=false)
+      const normal = runDeployScript({
+        COOLIFY_WEBHOOK_URL: "https://coolify.example.com/api/v1/deploy?uuid=abc&force=false",
+        COOLIFY_TOKEN: "secret-token",
+        FORCE_REBUILD: "false",
+      });
+      expect(normal.status).toBe(0);
+      const normalArgs = readFileSync(curlLog, "utf8").trim().split("\n");
+      expect(normalArgs).toContain("Authorization: Bearer secret-token");
+      expect(normalArgs.at(-1)).toBe("https://coolify.example.com/api/v1/deploy?uuid=abc&force=false");
+
+      // Non-2xx webhook response fails loudly
+      const failed = runDeployScript({
+        COOLIFY_WEBHOOK_URL: "https://coolify.example.com/api/v1/deploy?uuid=abc",
+        COOLIFY_TOKEN: "secret-token",
+        STUB_CURL_STATUS: "502",
+        STUB_CURL_BODY: "bad gateway",
+      });
+      expect(failed.status).toBe(1);
+      expect(failed.stdout).toContain("::error::");
+      expect(failed.stdout).toContain("bad gateway");
+
+      // FORCE_REBUILD=true rewrites force query param safely across all URL shapes
+      const urlCases: Array<[string, string]> = [
+        [
+          "https://coolify.example.com/api/v1/deploy?uuid=abc&force=false",
+          "https://coolify.example.com/api/v1/deploy?uuid=abc&force=true",
+        ],
+        [
+          "https://coolify.example.com/api/v1/deploy?uuid=abc",
+          "https://coolify.example.com/api/v1/deploy?uuid=abc&force=true",
+        ],
+        [
+          "https://coolify.example.com/api/v1/deploy?force=false&uuid=abc",
+          "https://coolify.example.com/api/v1/deploy?force=true&uuid=abc",
+        ],
+        [
+          "https://coolify.example.com/api/v1/deploy",
+          "https://coolify.example.com/api/v1/deploy?force=true",
+        ],
+      ];
+
+      for (const [inputUrl, expectedUrl] of urlCases) {
+        const res = runDeployScript({
+          COOLIFY_WEBHOOK_URL: inputUrl,
+          COOLIFY_TOKEN: "secret-token",
+          FORCE_REBUILD: "true",
+        });
+        expect(res.status, `failed for ${inputUrl}: ${res.stderr}`).toBe(0);
+        const args = readFileSync(curlLog, "utf8").trim().split("\n");
+        expect(args.at(-1)).toBe(expectedUrl);
+      }
+    }
+    finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("requires verify, integration, docker, and the PR title check on the default branch", () => {

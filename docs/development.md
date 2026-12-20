@@ -14,12 +14,13 @@ pnpm install
 
 ## Three local development modes
 
-### 1. Host only (zero external services)
+### 1. Host Node with PostgreSQL 17 (in-memory fallbacks for Redis/S3)
 
-When `REDIS_URL` and `S3_BUCKET` are unset, `createContainer` selects `MemoryCacheAdapter`, `MemoryRateLimiterAdapter`, `MemoryQueueAdapter` (`mode: "auto"` microtask execution in `development`), `MemoryPubSubAdapter`, and `LocalStorageAdapter` (`./.storage`).
+When `REDIS_URL` and `S3_BUCKET` are unset, `createContainer` selects `MemoryCacheAdapter`, `MemoryRateLimiterAdapter`, `MemoryQueueAdapter` (`mode: "auto"` microtask execution in `development`), `MemoryPubSubAdapter`, and `LocalStorageAdapter` (`./.storage`). Start PostgreSQL 17 via Compose (or point `DATABASE_URL` at an existing PostgreSQL 17 instance):
 
 ```sh
 cp .env.example .env
+docker compose up -d --wait postgres
 pnpm db:migrate
 pnpm db:seed   # optional: creates admin@example.com and user@example.com
 pnpm dev
@@ -29,13 +30,13 @@ Run `pnpm dev:worker` in a second shell if you want a separate worker process, o
 
 ### 2. Hybrid Compose infra plus host Node
 
-Start Redis and RustFS S3 in Docker while running the API and worker on your host with hot reload:
+Start PostgreSQL 17, Redis, and RustFS S3 in Docker while running the API and worker on your host with hot reload:
 
 ```sh
-docker compose up -d --wait redis s3 s3-init
+docker compose up -d --wait postgres redis s3 s3-init
 ```
 
-Merge the backing-service variables from [.env.integration.example](../.env.integration.example) into `.env` (`REDIS_URL=redis://localhost:6379`, `STORAGE_DRIVER=s3`, `S3_BUCKET=app-uploads`, `S3_ENDPOINT=http://localhost:9000`, `S3_PUBLIC_ENDPOINT=http://localhost:9000`, `S3_ACCESS_KEY_ID=rustfsadmin`, `S3_SECRET_ACCESS_KEY=rustfsadmin`, `S3_FORCE_PATH_STYLE=true`), then run:
+Merge the backing-service variables from [.env.integration.example](../.env.integration.example) into `.env` (`DATABASE_URL=postgresql://app:app@localhost:5432/app`, `REDIS_URL=redis://localhost:6379`, `STORAGE_DRIVER=s3`, `S3_BUCKET=app-uploads`, `S3_ENDPOINT=http://localhost:9000`, `S3_PUBLIC_ENDPOINT=http://localhost:9000`, `S3_ACCESS_KEY_ID=rustfsadmin`, `S3_SECRET_ACCESS_KEY=rustfsadmin`, `S3_FORCE_PATH_STYLE=true`), then run:
 
 ```sh
 pnpm db:migrate
@@ -45,7 +46,7 @@ pnpm dev:worker
 
 ### 3. Full Docker Compose stack
 
-Run `redis`, RustFS `s3`, `s3-init`, one-shot `migrate`, `api` (`:9999`), and `worker` (`:9091`) in containers:
+Run `postgres` (PostgreSQL 17), `redis`, RustFS `s3`, `s3-init`, one-shot `migrate`, `api` (`:9999`), and `worker` (`:9091`) in containers:
 
 ```sh
 docker compose up --build -d --wait
@@ -59,23 +60,16 @@ docker compose --profile observability up --build -d --wait
 
 RustFS exposes its web console on `http://localhost:9001` (`rustfsadmin` / `rustfsadmin` by default). Stop services with `docker compose down` (add `-v` to wipe volumes).
 
-## Drizzle workflow and PostgreSQL cutover
+## Drizzle PostgreSQL 17 and PGlite workflow
 
-Schema files live in `src/infra/db/schema/` and SQL migrations live in `src/infra/db/migrations/`.
+Schema files live in `src/infra/db/schema/` (`pgTable`, `casing: "snake_case"`, `timestamptz(3)`, native `boolean`, text UUIDv4 primary keys) and SQL migrations live in `src/infra/db/migrations/` ([ADR-0014](./adr/0014-postgresql-17-and-lazy-pglite-persistence.md)).
 
 1. Edit or add tables in `src/infra/db/schema/` using `uuidPk()` and `timestamps()` from `src/infra/db/helpers.ts`.
 2. Generate committed SQL migrations: `pnpm db:generate`.
 3. Apply migrations to `DATABASE_URL`: `pnpm db:migrate`.
-4. Seed default dev accounts (`admin@example.com` / `AdminPassword123!` and `user@example.com` / `UserPassword123!`): `pnpm db:seed`. In `NODE_ENV=production`, `src/infra/db/seed.ts` refuses to run unless `--force` is passed (`pnpm db:seed -- --force`).
+4. Seed default dev accounts (`admin@example.com` / `AdminPassword123!` and `user@example.com` / `UserPassword123!`): `pnpm db:seed`. In `NODE_ENV=production`, `src/infra/db/seed.ts` refuses to run unless `--force` is passed (`pnpm db:seed -- --force`). For repeatable production rollouts, use conditional seeding (`pnpm db:seed -- --if-configured`) with optional `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` (skips cleanly when both are unset, fails loudly if only one is set, and idempotently creates the configured admin without `--force`).
 
-### PostgreSQL cutover path
-
-Per [ADR-0003](./adr/0003-database-portability-and-migrations.md), `src/modules/` has zero Drizzle imports so switching from SQLite/libSQL to PostgreSQL stays isolated to `src/infra/`:
-
-1. Replace `@libsql/client` with a PostgreSQL driver (`pg` or `postgres`) and update `src/infra/db/client.ts`, `src/infra/db/migrate.ts`, and `drizzle.config.ts` (`dialect: "postgresql"`).
-2. Convert `src/infra/db/helpers.ts` and `src/infra/db/schema/*.ts` from `sqliteTable` to `pgTable` (`uuid` / `text`, `timestamp({ withTimezone: true, mode: "date" })`, and `boolean`), keeping `casing: "snake_case"` and `.returning({ id })`.
-3. Update `drizzleAdapter(db, { provider: "pg", schema })` in `src/infra/auth/index.ts`.
-4. Reset `src/infra/db/migrations/` and run `pnpm db:generate` to emit a clean PostgreSQL baseline (`normalizeDbError` in `src/infra/db/errors.ts` already maps PostgreSQL codes `23505`, `23503`, `23502`, and `23514`).
+At runtime, `createDb(env)` uses `pg.Pool` (`drizzle-orm/node-postgres`) for `postgres://` and `postgresql://` URLs. In `NODE_ENV=test` (when `DATABASE_URL=:memory:`), `createDb(env)` dynamically loads dev-only `@electric-sql/pglite` behind a lazy proxy so unit tests run real PostgreSQL 17 SQL and migrations without Docker and without hanging under `vi.useFakeTimers()`. Production builds (`pnpm install --prod`) omit `@electric-sql/pglite`, so requesting `:memory:` in production fails fast with an explicit error.
 
 ## New Feature Module checklist
 
@@ -95,23 +89,40 @@ Use `src/modules/tasks/` and `src/modules/files/` as templates when adding `src/
 
 ## Testing and verification
 
-| Command                 | Scope                                                              | Notes                                                                                                                     |
-| ----------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm test`             | Unit project (`src/**/*.test.ts`)                                  | Runs in parallel (`fileParallelism: true`) with isolated `:memory:` libSQL + `migrateDatabase` and zero external services |
-| `pnpm test:watch`       | Unit project in watch mode                                         | Re-runs unit specs on edit                                                                                                |
-| `pnpm test:coverage`    | Unit project with V8 coverage                                      | Writes `text` and `lcov` reports                                                                                          |
-| `pnpm test:integration` | Integration project (`tests/integration/**/*.integration.test.ts`) | Fails loudly if Compose `redis`, `s3`, or `s3-init` is unavailable (`tests/integration/env.ts`)                           |
-| `pnpm typecheck`        | TypeScript check (`tsc --noEmit`)                                  | Verifies strict types including `AppType` RPC inference                                                                   |
-| `pnpm lint`             | ESLint (`eslint .`)                                                | Enforces formatting, sorted imports, `no-process-env`, and kebab-case filenames                                           |
-| `pnpm build`            | Production build (`tsconfig.build.json`)                           | Emits `dist/` excluding `*.test.ts`                                                                                       |
+| Command                 | Scope                                                               | Notes                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `pnpm test`             | Unit project (`src/**/*.test.ts`)                                   | Runs in parallel (`fileParallelism: true`) with isolated `:memory:` PGlite + `migrateDatabase` and zero Docker services |
+| `pnpm test:watch`       | Unit project in watch mode                                          | Re-runs unit specs on edit                                                                                              |
+| `pnpm test:coverage`    | Unit project with V8 coverage                                       | Writes `text` and `lcov` reports                                                                                        |
+| `pnpm test:integration` | Integration project (`tests/integration/**/*.integration.test.ts`)  | Fails loudly if Compose `postgres`, `redis`, `s3`, or `s3-init` is unavailable (`tests/integration/env.ts`)             |
+| `pnpm typecheck`        | TypeScript check (`tsc --noEmit`)                                   | Verifies strict types including `AppType` RPC inference                                                                 |
+| `pnpm lint`             | ESLint (`eslint .`)                                                 | Enforces formatting, sorted imports, `no-process-env`, and kebab-case filenames                                         |
+| `pnpm build`            | Production build (`tsconfig.build.json`)                            | Emits `dist/` excluding `*.test.ts`                                                                                     |
+| `pnpm openapi:dump`     | Port-free OpenAPI **Contract Dump** (`src/scripts/openapi-dump.ts`) | Boots `createApp` with inert stub `Adapter`s and prints OpenAPI 3.1.0 JSON to stdout without DB, Redis, S3, or ports    |
 
-Key testing utilities and patterns ([ADR-0011](./adr/0011-testing-strategy-and-contract-suites.md)):
+Key testing utilities and patterns ([ADR-0011](./adr/0011-testing-strategy-and-contract-suites.md), [ADR-0014](./adr/0014-postgresql-17-and-lazy-pglite-persistence.md)):
 
-- **`createTestApp(overrides?)` (`tests/helpers/test-app.ts`).** Builds the real `createApp(container)` over `:memory:` libSQL, calls `registerModuleJobs(container)`, and returns `{ app, client, container, env, seedUser, seedAdmin, seedBannedUser, cleanup }`.
+- **`createTestApp(overrides?)` (`tests/helpers/test-app.ts`).** Builds the real `createApp(container)` over lazy `:memory:` PGlite, calls `registerModuleJobs(container)`, and returns `{ app, client, container, env, seedUser, seedAdmin, seedBannedUser, cleanup }`.
 - **Buffered jobs.** In `NODE_ENV=test`, `MemoryQueueAdapter` buffers enqueued jobs until tests call `await container.queue.drain()`.
 - **SSE helper (`tests/helpers/sse.ts`).** `readSseEvents(res, { count, timeoutMs, ignoreEvents })` parses `text/event-stream` responses from `app.request(...)` or live HTTP servers without external dependencies.
 - **`Contract Suite`s (`tests/contracts/`).** `defineCacheContract`, `defineRateLimiterContract`, `defineQueueContract`, `definePubSubContract`, `defineStorageContract`, `registerTaskRepositoryContractSuite`, and `registerFileRepositoryContractSuite` verify memory/local adapters in `pnpm test` and Redis/BullMQ/S3 adapters in `pnpm test:integration`.
 - **Migration drift check.** CI runs `pnpm db:generate` and asserts `git diff --exit-code src/infra/db/migrations` and no untracked migration files.
+
+## OpenAPI Contract Dump and port-free client sync
+
+Use the **Contract Dump** script (`pnpm openapi:dump`) to export the OpenAPI 3.1.0 specification without starting an HTTP listener, opening a port, or provisioning a database, Redis, or S3 bucket. `src/scripts/openapi-dump.ts` builds the real `createApp` **Composition Root** with `EnvSchema` test defaults, a silent Pino logger, and inert stub **Adapter**s for every `PlatformDeps` **Port** and module repository, then invokes `GET /doc` in-process.
+
+Because `pnpm` prints a command banner to stdout by default, pass `--silent` (`-s`) when piping or redirecting JSON:
+
+```sh
+# Inspect formatted OpenAPI 3.1.0 JSON on stdout
+pnpm --silent openapi:dump
+
+# Sync a client repository's OpenAPI contract from a sibling checkout (zero running servers)
+pnpm --dir ../hono-open-api --silent openapi:dump > openapi.json
+```
+
+Client repositories (web or mobile apps running `openapi-typescript`, Orval, Hey API, or similar generators) can call `pnpm --dir <api-repo> --silent openapi:dump` inside their `sync:api` script or CI contract-drift check, including inside sandboxed environments that forbid binding TCP ports. `hono-open-api` intentionally does not commit a duplicate static `openapi.json` file; the `verify` CI job runs `pnpm --silent openapi:dump` on every push and pull request and asserts valid OpenAPI 3.1.0 output containing all registered routes and security schemes.
 
 ## SSE client recipes
 
@@ -291,7 +302,7 @@ export async function subscribeTasksWithBearer(options: SubscribeBearerOptions):
 
 ## Environment variable reference
 
-All 36 environment variables validated by `EnvSchema` in [src/env.ts](../src/env.ts):
+All 37 environment variables validated by `EnvSchema` in [src/env.ts](../src/env.ts):
 
 ### Core and HTTP
 
@@ -306,10 +317,11 @@ All 36 environment variables validated by `EnvSchema` in [src/env.ts](../src/env
 
 ### Database
 
-| Variable              | Type / values                                           | Default                                                       | Notes                                                        |
-| --------------------- | ------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------ |
-| `DATABASE_URL`        | `:memory:` or `file:`, `libsql:`, `http:`, `https:` URL | `:memory:` (`test`), `file:dev.db` (`dev`), required (`prod`) | Local `file:` enables WAL and `busy_timeout = 5000`          |
-| `DATABASE_AUTH_TOKEN` | Non-empty string                                        | Unset                                                         | Required in `production` for `libsql://` and `https://` URLs |
+| Variable              | Type / values                                     | Default                                                                                   | Notes                                                                                    |
+| --------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `DATABASE_URL`        | `:memory:` or `postgres://` / `postgresql://` URL | `:memory:` (`test`), `postgresql://app:app@localhost:5432/app` (`dev`), required (`prod`) | Uses `node-postgres` for PostgreSQL URLs and dev-only lazy-proxied PGlite for `:memory:` |
+| `SEED_ADMIN_EMAIL`    | Valid email string                                | Unset                                                                                     | Optional initial admin email for `db:seed -- --if-configured` (must pair with password)  |
+| `SEED_ADMIN_PASSWORD` | String (`>= 8` chars)                             | Unset                                                                                     | Optional initial admin password for `db:seed -- --if-configured` (must pair with email)  |
 
 ### Authentication
 
@@ -401,7 +413,7 @@ pnpm setup:ruleset
 
 A push to `master` or `main` runs `.github/workflows/release.yml`. Release-Please opens or updates one Release PR, titled `chore(master): release X.Y.Z` while the default branch is `master`. The manifest in `.release-please-manifest.json` starts at `1.0.0`, matching `package.json`.
 
-Merging the Release PR tags `vX.Y.Z`, opens the GitHub Release, and publishes one multi-arch image (`linux/amd64`, `linux/arm64`) to `ghcr.io/<owner>/<repo>` with tags `X.Y.Z`, `X.Y`, `latest`, and `sha-<short>`, plus SLSA build provenance. The CI `docker` job still only smoke-builds. The package is `"private": true`, so this pipeline does not publish to npm.
+Merging the Release PR tags `vX.Y.Z`, opens the GitHub Release, and publishes one multi-arch image (`linux/amd64`, `linux/arm64`) to `ghcr.io/<owner>/<repo>` with tags `X.Y.Z`, `X.Y`, `latest`, and `sha-<short>`, plus SLSA build provenance. After image publication succeeds, `release.yml` calls the opt-in reusable `.github/workflows/deploy-coolify.yml` workflow (which skips cleanly with a notice when `COOLIFY_WEBHOOK_URL` and `COOLIFY_TOKEN` secrets are unset). See the [Coolify deployment runbook](./coolify-deployment.md) for production Compose and webhook setup. The CI `docker` job still only smoke-builds. The package is `"private": true`, so this pipeline does not publish to npm.
 
 ### Renovate
 

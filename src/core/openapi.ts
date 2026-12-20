@@ -6,7 +6,7 @@ export const AUTH_SECURITY: Array<Record<string, string[]>> = [
   { cookieAuth: [] },
 ];
 
-export const OPENAPI_VERSION = "3.0.0";
+export const OPENAPI_VERSION = "3.1.0";
 export const API_VERSION = "1.0.0";
 
 export function registerOpenAPISecuritySchemes(app: AppOpenAPI): void {

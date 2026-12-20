@@ -1,9 +1,10 @@
 import type { AppDatabase } from "./client";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
-import { migrate } from "drizzle-orm/libsql/migrator";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { isDirectCliInvocation } from "@/core/cli";
 import { createLogger } from "@/core/logger";
 import { loadEnv } from "@/env";
 import { createDb } from "./client";
@@ -23,20 +24,7 @@ export async function migrateDatabase(
   await migrate(db, { migrationsFolder });
 }
 
-function isDirectCliInvocation(): boolean {
-  const entrypoint = process.argv[1];
-  if (!entrypoint) {
-    return false;
-  }
-  try {
-    return pathToFileURL(realpathSync(entrypoint)).href === import.meta.url;
-  }
-  catch {
-    return false;
-  }
-}
-
-if (isDirectCliInvocation()) {
+if (isDirectCliInvocation(import.meta.url)) {
   const env = loadEnv();
   const logger = createLogger(env);
   const { db, close } = createDb(env);

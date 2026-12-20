@@ -70,7 +70,7 @@ describe("parseEnv", () => {
       "https://app.example.com:8443",
     ]);
     expect(env.LOG_LEVEL).toBe("debug");
-    expect(env.DATABASE_URL).toBe("file:dev.db");
+    expect(env.DATABASE_URL).toBe("postgresql://app:app@localhost:5432/app");
 
     expect(() => parseEnv({
       NODE_ENV: "test",
@@ -78,7 +78,7 @@ describe("parseEnv", () => {
     })).toThrow(EnvValidationError);
   });
 
-  it("requires DATABASE_AUTH_TOKEN in production only for libsql:// and https:// URLs", () => {
+  it("validates PostgreSQL DATABASE_URL protocols, allows :memory:, and requires DATABASE_URL in production", () => {
     const validProdAuth = {
       BETTER_AUTH_SECRET: "a-very-long-and-secure-production-secret-32chars",
       BETTER_AUTH_URL: "https://api.example.com",
@@ -93,50 +93,47 @@ describe("parseEnv", () => {
     })).toThrow(EnvValidationError);
 
     expect(() => parseEnv({
-      NODE_ENV: "production",
-      DATABASE_URL: "libsql://my-db.turso.io",
-      DATABASE_AUTH_TOKEN: undefined,
-      ...validProdAuth,
+      NODE_ENV: "test",
+      DATABASE_URL: "file:dev.db",
     })).toThrow(EnvValidationError);
 
     expect(() => parseEnv({
-      NODE_ENV: "production",
-      DATABASE_URL: "https://my-db.turso.io",
-      DATABASE_AUTH_TOKEN: "",
-      ...validProdAuth,
+      NODE_ENV: "test",
+      DATABASE_URL: "libsql://my-db.turso.io",
     })).toThrow(EnvValidationError);
 
-    const remoteProd = parseEnv({
-      NODE_ENV: "production",
-      DATABASE_URL: "libsql://my-db.turso.io",
-      DATABASE_AUTH_TOKEN: "secret-token",
-      ...validProdAuth,
-    });
-    expect(remoteProd.LOG_LEVEL).toBe("info");
-    expect(remoteProd.CORS_ORIGINS).toEqual([]);
-    expect(remoteProd.DATABASE_AUTH_TOKEN).toBe("secret-token");
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      DATABASE_URL: "https://my-db.example.com",
+    })).toThrow(EnvValidationError);
 
-    const fileProd = parseEnv({
-      NODE_ENV: "production",
-      DATABASE_URL: "file:/data/app.db",
-      DATABASE_AUTH_TOKEN: undefined,
-      ...validProdAuth,
-    });
-    expect(fileProd.DATABASE_URL).toBe("file:/data/app.db");
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      DATABASE_URL: "postgresql://",
+    })).toThrow(EnvValidationError);
 
-    const localHttpProd = parseEnv({
+    const postgresqlProd = parseEnv({
       NODE_ENV: "production",
-      DATABASE_URL: "http://sqld:8080",
-      DATABASE_AUTH_TOKEN: undefined,
+      DATABASE_URL: "postgresql://app:secret@postgres.internal:5432/app",
       ...validProdAuth,
     });
-    expect(localHttpProd.DATABASE_URL).toBe("http://sqld:8080");
+    expect(postgresqlProd.LOG_LEVEL).toBe("info");
+    expect(postgresqlProd.CORS_ORIGINS).toEqual([]);
+    expect(postgresqlProd.DATABASE_URL).toBe("postgresql://app:secret@postgres.internal:5432/app");
+    expect(postgresqlProd).not.toHaveProperty("DATABASE_AUTH_TOKEN");
+
+    const postgresProd = parseEnv({
+      NODE_ENV: "production",
+      DATABASE_URL: "postgres://app:secret@postgres.internal:5432/app?sslmode=require",
+      ...validProdAuth,
+    });
+    expect(postgresProd.DATABASE_URL).toBe("postgres://app:secret@postgres.internal:5432/app?sslmode=require");
   });
 
   it("rejects weak BETTER_AUTH_SECRET and missing or invalid BETTER_AUTH_URL in production", () => {
     const baseProd = {
       NODE_ENV: "production" as const,
-      DATABASE_URL: "file:/data/app.db",
+      DATABASE_URL: "postgresql://app:secret@postgres:5432/app",
       BETTER_AUTH_SECRET: "a-very-long-and-secure-production-secret-32chars",
       BETTER_AUTH_URL: "https://api.example.com",
       REDIS_URL: "redis://localhost:6379",
@@ -180,8 +177,7 @@ describe("parseEnv", () => {
     expect(() => loadEnv({
       overrides: {
         NODE_ENV: "production",
-        DATABASE_URL: "libsql://my-db.turso.io",
-        DATABASE_AUTH_TOKEN: undefined,
+        DATABASE_URL: undefined,
       },
       writeStderr: chunk => stderrChunks.push(chunk),
       exit: (code) => {
@@ -191,7 +187,7 @@ describe("parseEnv", () => {
     })).toThrow("EXIT_1");
 
     expect(exitCode).toBe(1);
-    expect(stderrChunks.join("")).toContain("DATABASE_AUTH_TOKEN");
+    expect(stderrChunks.join("")).toContain("DATABASE_URL");
   });
 
   it("auto-selects STORAGE_DRIVER by environment and enforces S3_BUCKET when s3", () => {
@@ -218,7 +214,7 @@ describe("parseEnv", () => {
 
     expect(() => parseEnv({
       NODE_ENV: "production",
-      DATABASE_URL: "file:/data/app.db",
+      DATABASE_URL: "postgresql://app:secret@postgres:5432/app",
       REDIS_URL: "redis://localhost:6379",
       BETTER_AUTH_SECRET: "a-very-long-and-secure-production-secret-32chars",
       BETTER_AUTH_URL: "https://api.example.com",
@@ -228,7 +224,7 @@ describe("parseEnv", () => {
 
     const prodLocal = parseEnv({
       NODE_ENV: "production",
-      DATABASE_URL: "file:/data/app.db",
+      DATABASE_URL: "postgresql://app:secret@postgres:5432/app",
       REDIS_URL: "redis://localhost:6379",
       BETTER_AUTH_SECRET: "a-very-long-and-secure-production-secret-32chars",
       BETTER_AUTH_URL: "https://api.example.com",
@@ -332,7 +328,7 @@ describe("parseEnv", () => {
   it("validates REDIS_URL (required in production), CACHE_PREFIX, TRUST_PROXY, and RATE_LIMIT_ENABLED", () => {
     const prodBase = {
       NODE_ENV: "production" as const,
-      DATABASE_URL: "file:/data/app.db",
+      DATABASE_URL: "postgresql://app:secret@postgres:5432/app",
       BETTER_AUTH_SECRET: "a-very-long-and-secure-production-secret-32chars",
       BETTER_AUTH_URL: "https://api.example.com",
       S3_BUCKET: "prod-uploads",
@@ -422,7 +418,7 @@ describe("parseEnv", () => {
 
     const configured = parseEnv({
       NODE_ENV: "production",
-      DATABASE_URL: "file:prod.db",
+      DATABASE_URL: "postgresql://app:secret@postgres:5432/app",
       BETTER_AUTH_SECRET: "a-very-strong-secret-with-more-than-32-chars",
       BETTER_AUTH_URL: "https://api.example.com",
       REDIS_URL: "redis://redis:6379",
@@ -445,6 +441,57 @@ describe("parseEnv", () => {
     expect(() => parseEnv({ NODE_ENV: "test", SHUTDOWN_DRAIN_DELAY_MS: "abc" })).toThrow(EnvValidationError);
   });
 
+  it("validates optional SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD as a pair", () => {
+    const defaults = parseEnv({ NODE_ENV: "test" });
+    expect(defaults.SEED_ADMIN_EMAIL).toBeUndefined();
+    expect(defaults.SEED_ADMIN_PASSWORD).toBeUndefined();
+
+    const blanks = parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: "   ",
+      SEED_ADMIN_PASSWORD: "",
+    });
+    expect(blanks.SEED_ADMIN_EMAIL).toBeUndefined();
+    expect(blanks.SEED_ADMIN_PASSWORD).toBeUndefined();
+
+    const configured = parseEnv({
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://app:secret@postgres:5432/app",
+      BETTER_AUTH_SECRET: "a-very-strong-secret-with-more-than-32-chars",
+      BETTER_AUTH_URL: "https://api.example.com",
+      REDIS_URL: "redis://redis:6379",
+      S3_BUCKET: "prod-uploads",
+      SEED_ADMIN_EMAIL: "  admin@example.com  ",
+      SEED_ADMIN_PASSWORD: "SuperSecretPassword123!",
+    });
+    expect(configured.SEED_ADMIN_EMAIL).toBe("admin@example.com");
+    expect(configured.SEED_ADMIN_PASSWORD).toBe("SuperSecretPassword123!");
+
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: "admin@example.com",
+      SEED_ADMIN_PASSWORD: undefined,
+    })).toThrow(EnvValidationError);
+
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: undefined,
+      SEED_ADMIN_PASSWORD: "SuperSecretPassword123!",
+    })).toThrow(EnvValidationError);
+
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: "not-an-email",
+      SEED_ADMIN_PASSWORD: "SuperSecretPassword123!",
+    })).toThrow(EnvValidationError);
+
+    expect(() => parseEnv({
+      NODE_ENV: "test",
+      SEED_ADMIN_EMAIL: "admin@example.com",
+      SEED_ADMIN_PASSWORD: "short",
+    })).toThrow(EnvValidationError);
+  });
+
   it("parses .env.example cleanly via EnvSchema, covers all Env keys, and boots with zero external services", async () => {
     const repoRoot = path.resolve(__dirname, "..");
     const rawExample = readFileSync(path.join(repoRoot, ".env.example"), "utf8");
@@ -455,7 +502,7 @@ describe("parseEnv", () => {
     expect(validated.APP_NAME).toBe("Hono OpenAPI Starter");
     expect(validated.PORT).toBe(9999);
     expect(validated.LOG_LEVEL).toBe("debug");
-    expect(validated.DATABASE_URL).toBe("file:dev.db");
+    expect(validated.DATABASE_URL).toBe("postgresql://app:app@localhost:5432/app");
     expect(validated.REDIS_URL).toBeUndefined();
     expect(validated.S3_BUCKET).toBeUndefined();
     expect(validated.STORAGE_DRIVER).toBe("local");
@@ -463,12 +510,13 @@ describe("parseEnv", () => {
     for (const key of Object.keys(validated)) {
       expect(rawExample, `.env.example should document ${key}`).toMatch(new RegExp(`^#?\\s*${key}=`, "m"));
     }
+    expect(rawExample).not.toMatch(/^#?\s*DATABASE_AUTH_TOKEN=/m);
 
     const tempDir = await mkdtemp(path.join(os.tmpdir(), "hono-env-example-"));
     const bootEnv = EnvSchema.parse({
       ...parsedExample,
       LOG_LEVEL: "silent",
-      DATABASE_URL: `file:${path.join(tempDir, "dev.db")}`,
+      DATABASE_URL: ":memory:",
       STORAGE_LOCAL_DIR: path.join(tempDir, "storage"),
     });
     const container = createContainer(bootEnv);

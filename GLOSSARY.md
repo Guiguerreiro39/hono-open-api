@@ -47,3 +47,15 @@ _Avoid_: Deploy, build, npm publish
 **Release PR**:
 The pull request that proposes the next Release and waits for a human to merge it.
 _Avoid_: Version bump, release commit, changeset
+
+**Coding Standards**:
+The human-judgement backend engineering checklist in `CODING_STANDARDS.md` covering invariants automated linters cannot enforce—persisted-JSON schema evolution, bounded concurrency cancellation, reservation symmetry, optimistic async job predicates, and metric reconciliation—used during code review and adversarial audits.
+_Avoid_: Style guide, lint rules, formatting rules
+
+**Contract Dump**:
+The port-free CLI script (`pnpm openapi:dump` in `src/scripts/openapi-dump.ts`) that assembles the `createApp` `Composition Root` with silent logging, test environment defaults, and inert stub `Adapter`s for every `PlatformDeps` `Port` and repository, invokes `GET /doc` in-process, and emits formatted OpenAPI 3.1 JSON to stdout without opening a socket or connecting to external services.
+_Avoid_: OpenAPI snapshot, static spec, schema export server
+
+**Verification Harness**:
+The project-local runtime verification skill under `.agents/skills/verify-hono-open-api/` (`SKILL.md`, `features/` map, and Bash 3.2-safe `scripts/verify.sh`) that launches an isolated API instance against an ephemeral PostgreSQL 17 container, runs read-only health checks (`doctor`), drives end-to-end HTTP/SSE/storage journeys (`drive`), records redacted timestamped evidence bundles, and tears down only the recorded process group and container (`cleanup`) while preserving evidence.
+_Avoid_: Smoke script, e2e runner, manual curl checklist

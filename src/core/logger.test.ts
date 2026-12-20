@@ -30,7 +30,7 @@ describe("core logger", () => {
   it("formats ISO timestamps and redacts secret fields", () => {
     const env = parseEnv({
       NODE_ENV: "production",
-      DATABASE_URL: "file:app.db",
+      DATABASE_URL: "postgresql://app:secret@postgres:5432/app",
       REDIS_URL: "redis://localhost:6379",
       LOG_LEVEL: "info",
       BETTER_AUTH_SECRET: "a-very-long-and-secure-production-secret-32chars",
