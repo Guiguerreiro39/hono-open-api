@@ -65,9 +65,10 @@ To opt in, add two repository (or environment) secrets in GitHub Settings → Se
 
 Behavior:
 
-- **Secrets unset:** The workflow emits a GitHub Actions `::notice::` and exits `0`, so forks and repositories not using Coolify never see red Release runs.
-- **Secrets configured:** Sends an authenticated `POST` request to `COOLIFY_WEBHOOK_URL` and fails loudly (exit code `1` with `::error::`) on any non-2xx HTTP response.
-- **Manual redeploy:** Run **Actions → Deploy to Coolify → Run workflow** (`workflow_dispatch`) and optionally toggle `force: true` to append/set `force=true` on the Coolify webhook URL for a clean rebuild/redeploy.
+- **Both secrets unset:** The workflow emits a GitHub Actions `::notice::` and exits `0`, so forks and repositories not using Coolify never see red Release runs.
+- **Only one secret set:** Fails fast (exit code `1` with `::error::`) so partial misconfiguration cannot silently skip a deploy.
+- **Both secrets configured:** Sends an authenticated `POST` request to `COOLIFY_WEBHOOK_URL` and fails loudly (exit code `1` with `::error::`) on any non-2xx HTTP response.
+- **Manual redeploy:** Run **Actions → Deploy to Coolify → Run workflow** (`workflow_dispatch`) and optionally toggle `force: true` to set `force=true` on the Coolify webhook URL for a clean rebuild/redeploy.
 
 ## Local Compose syntax validation
 

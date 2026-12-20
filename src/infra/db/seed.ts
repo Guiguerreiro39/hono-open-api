@@ -2,10 +2,9 @@ import type { AppRole } from "@/core/auth/permissions";
 import type { Env } from "@/env";
 import type { AppAuth } from "@/infra/auth";
 import type { AppDatabase } from "@/infra/db/client";
-import { realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
-
 import { eq } from "drizzle-orm";
+
+import { isDirectCliInvocation } from "@/core/cli";
 import { createLogger } from "@/core/logger";
 import { loadEnv } from "@/env";
 import { createAuthAdapter } from "@/infra/auth";
@@ -131,25 +130,14 @@ export async function seedDatabase(options: SeedDatabaseOptions): Promise<SeedRe
   return { created, skipped };
 }
 
-function isDirectCliInvocation(): boolean {
-  const entrypoint = process.argv[1];
-  if (!entrypoint) {
-    return false;
-  }
-  try {
-    return pathToFileURL(realpathSync(entrypoint)).href === import.meta.url;
-  }
-  catch {
-    return false;
-  }
-}
-
-if (isDirectCliInvocation()) {
+if (isDirectCliInvocation(import.meta.url)) {
   const args = process.argv.slice(2);
   const force = hasForceFlag(args);
   const ifConfigured = hasIfConfiguredFlag(args);
   const env = loadEnv();
   const logger = createLogger(env);
+
+  let seedOptions: Omit<SeedDatabaseOptions, "db" | "auth"> | null = null;
 
   if (ifConfigured) {
     const configuredAdmin = resolveConfiguredAdminSeedUser(env);
@@ -157,20 +145,7 @@ if (isDirectCliInvocation()) {
       logger.info("Skipping database seed: SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD are not configured");
     }
     else {
-      const { db, close } = createDb(env);
-      const { auth } = createAuthAdapter(env, db);
-
-      try {
-        const result = await seedDatabase({ env, db, auth, ifConfigured: true });
-        logger.info(result, "Database seed completed");
-      }
-      catch (err) {
-        logger.error({ err }, "Database seed failed");
-        process.exitCode = 1;
-      }
-      finally {
-        await close();
-      }
+      seedOptions = { env, force: true, users: [configuredAdmin] };
     }
   }
   else if (env.NODE_ENV === "production" && !force) {
@@ -178,11 +153,15 @@ if (isDirectCliInvocation()) {
     process.exitCode = 1;
   }
   else {
+    seedOptions = { env, force };
+  }
+
+  if (seedOptions) {
     const { db, close } = createDb(env);
     const { auth } = createAuthAdapter(env, db);
 
     try {
-      const result = await seedDatabase({ env, db, auth, force });
+      const result = await seedDatabase({ ...seedOptions, db, auth });
       logger.info(result, "Database seed completed");
     }
     catch (err) {

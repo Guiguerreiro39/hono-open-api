@@ -291,6 +291,204 @@ describe("database kernel", () => {
     );
   });
 
+  it("cancels cleanly without constructing a clone when closed while awaiting templateCache.pending", async () => {
+    let resolveDump!: (blob: Blob) => void;
+    let notifyDumpStarted!: () => void;
+    const dumpStarted = new Promise<void>((resolve) => {
+      notifyDumpStarted = resolve;
+    });
+
+    let constructedCount = 0;
+    let clonedCount = 0;
+    let closedCount = 0;
+
+    class FakePGlite {
+      readonly waitReady = Promise.resolve();
+
+      constructor(options?: { loadDataDir?: Blob }) {
+        constructedCount += 1;
+        if (options?.loadDataDir) {
+          clonedCount += 1;
+        }
+      }
+
+      async dumpDataDir(): Promise<Blob> {
+        notifyDumpStarted();
+        return new Promise<Blob>((resolve) => {
+          resolveDump = resolve;
+        });
+      }
+
+      async query() {
+        return { rows: [] };
+      }
+
+      async exec() {
+        return undefined;
+      }
+
+      async transaction<T>(cb: (tx: unknown) => Promise<T>) {
+        return cb(this);
+      }
+
+      async close() {
+        closedCount += 1;
+      }
+    }
+
+    const requireFake = (id: string) => {
+      if (id === "@electric-sql/pglite") {
+        return { PGlite: FakePGlite };
+      }
+      if (id === "drizzle-orm/pglite") {
+        return { drizzle: () => ({}) };
+      }
+      throw new Error(`Unexpected module: ${id}`);
+    };
+
+    const env = parseEnv({ NODE_ENV: "test", DATABASE_URL: ":memory:" });
+    const first = createDb(env, { requireModule: requireFake });
+    const second = createDb(env, { requireModule: requireFake });
+
+    const firstPing = first.ping();
+    await dumpStarted;
+
+    const secondPing = second.ping();
+    const secondClose = second.close();
+
+    resolveDump(new Blob(["snapshot"]));
+
+    await expect(firstPing).resolves.toBeUndefined();
+    await expect(secondPing).rejects.toThrow(/closed/i);
+    await expect(secondClose).resolves.toBeUndefined();
+
+    expect(constructedCount).toBe(1);
+    expect(clonedCount).toBe(0);
+
+    await first.close();
+    expect(closedCount).toBe(1);
+  });
+
+  it("falls back to a fresh PGlite for concurrent waiters when templateCache.pending rejects", async () => {
+    let rejectDump!: (err: Error) => void;
+    let notifyDumpStarted!: () => void;
+    const dumpStarted = new Promise<void>((resolve) => {
+      notifyDumpStarted = resolve;
+    });
+
+    let constructedCount = 0;
+    let clonedCount = 0;
+
+    class FailingDumpPGlite {
+      readonly waitReady = Promise.resolve();
+
+      constructor(options?: { loadDataDir?: Blob }) {
+        constructedCount += 1;
+        if (options?.loadDataDir) {
+          clonedCount += 1;
+        }
+      }
+
+      async dumpDataDir(): Promise<Blob> {
+        notifyDumpStarted();
+        return new Promise<Blob>((_resolve, reject) => {
+          rejectDump = reject;
+        });
+      }
+
+      async query() {
+        return { rows: [] };
+      }
+
+      async exec() {
+        return undefined;
+      }
+
+      async transaction<T>(cb: (tx: unknown) => Promise<T>) {
+        return cb(this);
+      }
+
+      async close() {}
+    }
+
+    const requireFake = (id: string) => {
+      if (id === "@electric-sql/pglite") {
+        return { PGlite: FailingDumpPGlite };
+      }
+      if (id === "drizzle-orm/pglite") {
+        return { drizzle: () => ({}) };
+      }
+      throw new Error(`Unexpected module: ${id}`);
+    };
+
+    const env = parseEnv({ NODE_ENV: "test", DATABASE_URL: ":memory:" });
+    const first = createDb(env, { requireModule: requireFake });
+    const second = createDb(env, { requireModule: requireFake });
+
+    const firstPing = first.ping();
+    await dumpStarted;
+
+    const secondPing = second.ping();
+    rejectDump(new Error("dumpDataDir failed"));
+
+    await expect(firstPing).resolves.toBeUndefined();
+    await expect(secondPing).resolves.toBeUndefined();
+
+    expect(constructedCount).toBe(2);
+    expect(clonedCount).toBe(0);
+
+    await first.close();
+    await second.close();
+  });
+
+  it("closes a partially initialized PGlite instance if close() is called before waitReady resolves", async () => {
+    let resolveReady!: () => void;
+    let closedCount = 0;
+
+    class SlowReadyPGlite {
+      readonly waitReady = new Promise<void>((resolve) => {
+        resolveReady = resolve;
+      });
+
+      async query() {
+        return { rows: [] };
+      }
+
+      async exec() {
+        return undefined;
+      }
+
+      async transaction<T>(cb: (tx: unknown) => Promise<T>) {
+        return cb(this);
+      }
+
+      async close() {
+        closedCount += 1;
+      }
+    }
+
+    const requireFake = (id: string) => {
+      if (id === "@electric-sql/pglite") {
+        return { PGlite: SlowReadyPGlite };
+      }
+      if (id === "drizzle-orm/pglite") {
+        return { drizzle: () => ({}) };
+      }
+      throw new Error(`Unexpected module: ${id}`);
+    };
+
+    const env = parseEnv({ NODE_ENV: "test", DATABASE_URL: ":memory:" });
+    const conn = createDb(env, { requireModule: requireFake });
+
+    const pendingPing = conn.ping();
+    const pendingClose = conn.close();
+    resolveReady();
+
+    await expect(pendingPing).rejects.toThrow(/closed/i);
+    await expect(pendingClose).resolves.toBeUndefined();
+    expect(closedCount).toBe(1);
+  });
+
   it("normalizes PostgreSQL constraint error codes cleanly", () => {
     expect(normalizeDbError({ code: "23505" })).toBeInstanceOf(ConflictError);
     expect(normalizeDbError({ code: "23503" })).toBeInstanceOf(BadRequestError);

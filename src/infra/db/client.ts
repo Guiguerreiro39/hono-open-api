@@ -108,6 +108,19 @@ function createLazyPgliteConnection(options?: CreateDbOptions): DatabaseConnecti
   let isClosed = false;
   let closePromise: Promise<void> | null = null;
 
+  const bootstrapInstance = async (loadDataDir?: Blob): Promise<PgliteInstanceLike> => {
+    const created = loadDataDir
+      ? new PGlite({ loadDataDir, relaxedDurability: true })
+      : new PGlite({ relaxedDurability: true });
+    await created.waitReady;
+    if (isClosed) {
+      await created.close().catch(() => {});
+      throw new Error("Database connection is closed");
+    }
+    instance = created;
+    return created;
+  };
+
   const ensureReadyInstance = (): Promise<PgliteInstanceLike> => {
     if (isClosed) {
       return Promise.reject(new Error("Database connection is closed"));
@@ -118,18 +131,15 @@ function createLazyPgliteConnection(options?: CreateDbOptions): DatabaseConnecti
     if (!instancePromise) {
       instancePromise = (async () => {
         if (templateCache.blob) {
-          const cloned = new PGlite({ loadDataDir: templateCache.blob, relaxedDurability: true });
-          await cloned.waitReady;
-          instance = cloned;
-          return cloned;
+          return bootstrapInstance(templateCache.blob);
         }
 
         if (templateCache.pending) {
-          const blob = await templateCache.pending;
-          const cloned = new PGlite({ loadDataDir: blob, relaxedDurability: true });
-          await cloned.waitReady;
-          instance = cloned;
-          return cloned;
+          const blob = await templateCache.pending.catch(() => null);
+          if (isClosed) {
+            throw new Error("Database connection is closed");
+          }
+          return bootstrapInstance(blob ?? undefined);
         }
 
         const fresh = new PGlite({ relaxedDurability: true });
@@ -147,8 +157,17 @@ function createLazyPgliteConnection(options?: CreateDbOptions): DatabaseConnecti
           await pendingDump;
         }
         catch {
-          templateCache.pending = null;
           await fresh.waitReady;
+        }
+        finally {
+          if (templateCache.pending === pendingDump) {
+            templateCache.pending = null;
+          }
+        }
+
+        if (isClosed) {
+          await fresh.close().catch(() => {});
+          throw new Error("Database connection is closed");
         }
 
         instance = fresh;

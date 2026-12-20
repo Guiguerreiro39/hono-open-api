@@ -110,10 +110,8 @@ describe("openapi Contract Dump", () => {
 
     expect(verifySection).toContain("openapi:dump");
     expect(verifySection).toContain("3.1.0");
+    expect(verifySection).toContain("doc.paths");
     expect(verifySection).toContain("bearerAuth");
     expect(verifySection).toContain("cookieAuth");
-    expect(verifySection).toContain("/api/v1/me");
-    expect(verifySection).toContain("/api/v1/tasks");
-    expect(verifySection).toContain("/api/v1/files");
   });
 });

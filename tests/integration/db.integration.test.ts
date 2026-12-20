@@ -103,12 +103,10 @@ describe("postgresql 17 node-postgres integration", () => {
   });
 });
 
-registerTaskRepositoryContractSuite("drizzle-postgres", async () => {
-  const conn = sharedConnection!;
+async function createContractSuiteFixtures(conn: DatabaseConnection) {
   await truncateAllTables(conn);
 
   return {
-    repository: createDrizzleTaskRepository(conn.db),
     createUser: async (label = "user") => {
       const [inserted] = await conn.db
         .insert(userTable)
@@ -126,29 +124,20 @@ registerTaskRepositoryContractSuite("drizzle-postgres", async () => {
       await truncateAllTables(conn);
     },
   };
+}
+
+registerTaskRepositoryContractSuite("drizzle-postgres", async () => {
+  const conn = sharedConnection!;
+  return {
+    repository: createDrizzleTaskRepository(conn.db),
+    ...(await createContractSuiteFixtures(conn)),
+  };
 });
 
 registerFileRepositoryContractSuite("drizzle-postgres", async () => {
   const conn = sharedConnection!;
-  await truncateAllTables(conn);
-
   return {
     repository: createDrizzleFileRepository(conn.db),
-    createUser: async (label = "user") => {
-      const [inserted] = await conn.db
-        .insert(userTable)
-        .values({
-          name: `${label} User`,
-          email: `${label}-${crypto.randomUUID()}@example.com`,
-        })
-        .returning({ id: userTable.id });
-      return inserted.id;
-    },
-    deleteUser: async (userId: string) => {
-      await conn.db.delete(userTable).where(eq(userTable.id, userId));
-    },
-    cleanup: async () => {
-      await truncateAllTables(conn);
-    },
+    ...(await createContractSuiteFixtures(conn)),
   };
 });
