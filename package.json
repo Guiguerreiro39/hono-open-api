@@ -25,7 +25,7 @@
     "db:migrate": "tsx src/infra/db/migrate.ts",
     "db:seed": "tsx src/infra/db/seed.ts",
     "openapi:dump": "tsx src/scripts/openapi-dump.ts",
-    "prepare": "test -d .git && lefthook install || true",
+    "prepare": "test -e .git && lefthook install || true",
     "setup:ruleset": "bash scripts/setup-github-rulesets.sh"
   },
   "dependencies": {
