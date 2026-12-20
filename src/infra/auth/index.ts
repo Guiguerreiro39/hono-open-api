@@ -47,7 +47,7 @@ export function createBetterAuth(
   return betterAuth({
     appName: env.APP_NAME,
     database: drizzleAdapter(db, {
-      provider: "sqlite",
+      provider: "pg",
       schema,
     }),
     secret: env.BETTER_AUTH_SECRET,
@@ -177,18 +177,20 @@ export function createAuthAdapter(
     },
 
     async pruneExpired(now = new Date()) {
-      const deletedSessions = await db
-        .delete(schema.session)
-        .where(lt(schema.session.expiresAt, now))
-        .returning({ id: schema.session.id });
-      const deletedVerifications = await db
-        .delete(schema.verification)
-        .where(lt(schema.verification.expiresAt, now))
-        .returning({ id: schema.verification.id });
-      return {
-        sessionsDeleted: deletedSessions.length,
-        verificationsDeleted: deletedVerifications.length,
-      };
+      return db.transaction(async (tx) => {
+        const deletedSessions = await tx
+          .delete(schema.session)
+          .where(lt(schema.session.expiresAt, now))
+          .returning({ id: schema.session.id });
+        const deletedVerifications = await tx
+          .delete(schema.verification)
+          .where(lt(schema.verification.expiresAt, now))
+          .returning({ id: schema.verification.id });
+        return {
+          sessionsDeleted: deletedSessions.length,
+          verificationsDeleted: deletedVerifications.length,
+        };
+      });
     },
 
     handler(req) {

@@ -1,10 +1,10 @@
 import { relations } from "drizzle-orm";
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 
 import { timestamps, uuidPk } from "../helpers";
 import { user } from "./auth";
 
-export const files = sqliteTable("files", {
+export const files = pgTable("files", {
   id: uuidPk(),
   userId: text()
     .notNull()
@@ -15,7 +15,7 @@ export const files = sqliteTable("files", {
   sizeBytes: integer().notNull(),
   checksumSha256: text(),
   status: text({ enum: ["pending", "ready"] }).notNull().default("pending"),
-  expiresAt: integer({ mode: "timestamp_ms" }),
+  expiresAt: timestamp({ withTimezone: true, precision: 3 }),
   ...timestamps(),
 }, table => [
   index("files_user_id_status_created_at_id_idx").on(table.userId, table.status, table.createdAt, table.id),

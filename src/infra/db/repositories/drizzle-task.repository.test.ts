@@ -7,7 +7,7 @@ import { createDrizzleTaskRepository } from "@/infra/db/repositories/drizzle-tas
 import { user as userTable } from "@/infra/db/schema";
 import { registerTaskRepositoryContractSuite } from "../../../../tests/contracts/task-repository.contract";
 
-registerTaskRepositoryContractSuite("drizzle-libsql", async () => {
+registerTaskRepositoryContractSuite("drizzle-pglite", async () => {
   const env = parseEnv({ NODE_ENV: "test", DATABASE_URL: ":memory:" });
   const { db, close } = createDb(env);
   await migrateDatabase(db);

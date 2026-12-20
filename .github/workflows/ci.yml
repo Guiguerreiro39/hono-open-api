@@ -106,7 +106,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Start Compose infrastructure
-        run: docker compose up -d --wait redis s3 s3-init
+        run: docker compose up -d --wait postgres redis s3 s3-init
 
       - name: Integration tests
         run: pnpm test:integration

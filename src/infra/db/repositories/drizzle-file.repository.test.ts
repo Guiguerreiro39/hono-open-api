@@ -7,7 +7,7 @@ import { createDrizzleFileRepository } from "@/infra/db/repositories/drizzle-fil
 import { user as userTable } from "@/infra/db/schema";
 import { registerFileRepositoryContractSuite } from "../../../../tests/contracts/file-repository.contract";
 
-registerFileRepositoryContractSuite("drizzle-libsql", async () => {
+registerFileRepositoryContractSuite("drizzle-pglite", async () => {
   const env = parseEnv({ NODE_ENV: "test", DATABASE_URL: ":memory:" });
   const { db, close } = createDb(env);
   await migrateDatabase(db);

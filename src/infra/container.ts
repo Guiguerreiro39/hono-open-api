@@ -1,4 +1,3 @@
-import type { Client } from "@libsql/client";
 import type { Logger } from "pino";
 
 import type { PubSubPort } from "@/core/ports/pubsub";
@@ -6,7 +5,7 @@ import type { QueuePort } from "@/core/ports/queue";
 import type { PlatformDeps } from "@/core/types";
 import type { Env } from "@/env";
 import type { AppAuth } from "@/infra/auth";
-import type { AppDatabase } from "@/infra/db/client";
+import type { AppDatabase, DatabaseClient } from "@/infra/db/client";
 import type { FileRepository } from "@/modules/files/files.repository";
 import type { TaskRepository } from "@/modules/tasks/tasks.repository";
 import { createLogger } from "@/core/logger";
@@ -28,7 +27,7 @@ import { createStorageAdapter } from "@/infra/storage";
 
 export interface Container extends PlatformDeps {
   db: AppDatabase;
-  client: Client;
+  client: DatabaseClient;
   betterAuth: AppAuth;
   taskRepository: TaskRepository;
   fileRepository: FileRepository;

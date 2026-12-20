@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Database portability, schema isolation, and migration workflow
+
+> Superseded by [ADR-0014](./0014-postgresql-17-and-lazy-pglite-persistence.md). The schema isolation (`src/infra/db/` only), UUIDv4 text primary keys, `.returning({ id })`, and committed SQL migration rules remain in force, while the persistence dialect and drivers have cut over to PostgreSQL 17 (`node-postgres`) plus lazy-proxied `:memory:` PGlite.
 
 We keep a single SQLite/libSQL Drizzle schema inside `src/infra/db/` (with dialect-free repository `Port` interfaces and pure `@hono/zod-openapi` DTOs inside `src/modules/`), standardize all entities on app-generated UUIDv4 `text` primary keys, millisecond timestamps (`timestamp_ms`), and `text({ enum })` columns, commit SQL migrations everywhere via `drizzle-kit generate` + explicit `pnpm db:migrate` CLI, and run isolated `:memory:` libSQL databases initialized via programmatic `migrate()` in tests.
 

@@ -46,10 +46,11 @@ function extractServiceBlock(composeYaml: string, serviceName: string): string {
 }
 
 describe("integration env defaults", () => {
-  it("provides local Compose Redis and RustFS S3 defaults", () => {
+  it("provides local Compose PostgreSQL, Redis, and RustFS S3 defaults", () => {
     const env = getIntegrationEnv({}, {});
 
     expect(env).toEqual({
+      DATABASE_URL: "postgresql://app:app@localhost:5432/app",
       REDIS_URL: "redis://localhost:6379",
       STORAGE_DRIVER: "s3",
       S3_BUCKET: "app-uploads",
@@ -101,9 +102,18 @@ describe("compose infra scaffold", () => {
     expect(envTest).not.toMatch(/^STORAGE_DRIVER=/m);
   });
 
-  it("defines redis, rustfs s3, and idempotent s3-init matching integration defaults", () => {
+  it("defines postgres 17, redis, rustfs s3, and idempotent s3-init matching integration defaults", () => {
     const composeYaml = readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8");
     const env = getIntegrationEnv({}, {});
+
+    const postgresBlock = extractServiceBlock(composeYaml, "postgres");
+    expect(postgresBlock).toContain("image: postgres:17");
+    expect(postgresBlock).toContain("5432:5432");
+    expect(postgresBlock).toContain("POSTGRES_USER");
+    expect(postgresBlock).toContain("POSTGRES_PASSWORD");
+    expect(postgresBlock).toContain("POSTGRES_DB");
+    expect(postgresBlock).toContain("postgres_data:/var/lib/postgresql/data");
+    expect(postgresBlock).toContain("pg_isready");
 
     const redisBlock = extractServiceBlock(composeYaml, "redis");
     expect(redisBlock).toContain("image: redis:");
@@ -131,11 +141,12 @@ describe("compose infra scaffold", () => {
     expect(s3InitBlock).toContain("s3 mb");
   });
 
-  it("defines migrate, api, and worker over shared db_data:/data and valid production env defaults", () => {
+  it("defines migrate, api, and worker over PostgreSQL 17 and valid production env defaults without SQLite db_data", () => {
     const composeYaml = readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8");
 
     expect(composeYaml).toContain("NODE_ENV: production");
-    expect(composeYaml).toContain("DATABASE_URL: file:/data/app.db");
+    expect(composeYaml).toContain("DATABASE_URL: postgresql://");
+    expect(composeYaml).toContain("@postgres:5432/");
     expect(composeYaml).toContain("REDIS_URL: redis://redis:6379");
     expect(composeYaml).toContain("S3_ENDPOINT: http://s3:9000");
     expect(composeYaml).toContain(`S3_PUBLIC_ENDPOINT: \${S3_PUBLIC_ENDPOINT:-http://localhost:9000}`);
@@ -149,7 +160,7 @@ describe("compose infra scaffold", () => {
     const parsedProdEnv = parseEnv({
       NODE_ENV: "production",
       PORT: "9999",
-      DATABASE_URL: "file:/data/app.db",
+      DATABASE_URL: "postgresql://app:app@postgres:5432/app",
       REDIS_URL: "redis://redis:6379",
       BETTER_AUTH_SECRET: secretFallbackMatch![1],
       BETTER_AUTH_URL: "http://localhost:9999",
@@ -169,32 +180,37 @@ describe("compose infra scaffold", () => {
     const migrateBlock = extractServiceBlock(composeYaml, "migrate");
     expect(migrateBlock).toContain("dist/src/infra/db/migrate.js");
     expect(migrateBlock).toMatch(/restart:\s+"?no"?/);
-    expect(migrateBlock).toContain("db_data:/data");
+    expect(migrateBlock).toContain("postgres:");
+    expect(migrateBlock).toContain("service_healthy");
+    expect(migrateBlock).not.toContain("db_data");
 
     const apiBlock = extractServiceBlock(composeYaml, "api");
     expect(apiBlock).toContain("9999:9999");
-    expect(apiBlock).toContain("db_data:/data");
+    expect(apiBlock).not.toContain("db_data");
     expect(apiBlock).toContain("stop_grace_period: 15s");
     expect(apiBlock).toContain("http://127.0.0.1:9999/health");
     expect(apiBlock).toContain("migrate:");
     expect(apiBlock).toContain("s3-init:");
     expect(apiBlock).toContain("service_completed_successfully");
+    expect(apiBlock).toContain("postgres:");
     expect(apiBlock).toContain("redis:");
     expect(apiBlock).toContain("service_healthy");
 
     const workerBlock = extractServiceBlock(composeYaml, "worker");
     expect(workerBlock).toContain("dist/src/worker.js");
     expect(workerBlock).toContain("WORKER_METRICS_PORT: \"9091\"");
-    expect(workerBlock).toContain("db_data:/data");
+    expect(workerBlock).not.toContain("db_data");
     expect(workerBlock).toContain("stop_grace_period: 15s");
     expect(workerBlock).toContain("http://127.0.0.1:9091/health");
     expect(workerBlock).toContain("migrate:");
     expect(workerBlock).toContain("s3-init:");
     expect(workerBlock).toContain("service_completed_successfully");
+    expect(workerBlock).toContain("postgres:");
     expect(workerBlock).toContain("redis:");
     expect(workerBlock).toContain("service_healthy");
 
-    expect(composeYaml).toMatch(/^ {2}db_data:$/m);
+    expect(composeYaml).toMatch(/^ {2}postgres_data:$/m);
+    expect(composeYaml).not.toMatch(/^ {2}db_data:$/m);
   });
 
   it("configures observability profile with Prometheus scraping api:9999 and worker:9091 and Grafana datasource", () => {

@@ -1,5 +1,4 @@
-import { sql } from "drizzle-orm";
-import { integer, text } from "drizzle-orm/sqlite-core";
+import { text, timestamp } from "drizzle-orm/pg-core";
 
 export function uuidPk() {
   return text()
@@ -9,12 +8,12 @@ export function uuidPk() {
 
 export function timestamps() {
   return {
-    createdAt: integer({ mode: "timestamp_ms" })
+    createdAt: timestamp({ withTimezone: true, precision: 3 })
       .notNull()
-      .default(sql`(CAST(unixepoch('subsecond') * 1000 AS INTEGER))`),
-    updatedAt: integer({ mode: "timestamp_ms" })
+      .defaultNow(),
+    updatedAt: timestamp({ withTimezone: true, precision: 3 })
       .notNull()
-      .default(sql`(CAST(unixepoch('subsecond') * 1000 AS INTEGER))`)
+      .defaultNow()
       .$onUpdate(() => new Date()),
   };
 }

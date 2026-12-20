@@ -2,12 +2,14 @@
 
 /**
  * Default environment variables pointing at the local Docker Compose
- * `redis` (`localhost:6379`) and RustFS `s3` (`http://localhost:9000`) services.
+ * `postgres` (`localhost:5432`), `redis` (`localhost:6379`), and RustFS `s3`
+ * (`http://localhost:9000`) services.
  *
  * Compatible with `parseEnv(overrides?)` and `createTestApp(overrides?)` while
  * keeping `.env.test` free of external service settings for isolated unit tests.
  */
 export const INTEGRATION_ENV_DEFAULTS = {
+  DATABASE_URL: "postgresql://app:app@localhost:5432/app",
   REDIS_URL: "redis://localhost:6379",
   STORAGE_DRIVER: "s3",
   S3_BUCKET: "app-uploads",

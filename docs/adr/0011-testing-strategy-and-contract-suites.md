@@ -4,6 +4,8 @@ status: accepted
 
 # Testing strategy, harness isolation, and contract suites
 
+> Amended by [ADR-0014](./0014-postgresql-17-and-lazy-pglite-persistence.md): unit tests now run against isolated lazy-proxied `:memory:` PGlite (PostgreSQL 17) databases instead of `:memory:` libSQL, and `tests/integration/db.integration.test.ts` exercises the same `Drizzle*Repository` contract suites and PostgreSQL transactions against Docker Compose PostgreSQL 17.
+
 We organize tests into fast zero-dependency `unit` suites co-located in `src/**/*.test.ts` and fail-loud real-infra `integration` suites in `tests/integration/**/*.integration.test.ts` via Vitest `projects` with `fileParallelism: true`, refactor `src/env.ts` to expose side-effect-free `parseEnv(overrides?)` driving `createTestApp(overrides?)` over the real `createApp(deps)` `Composition Root`, default module tests to isolated `:memory:` libSQL DBs (`migrate()`) and real Better Auth seed helpers, verify `Port` and `Drizzle*Repository` parity through shared parameterized contract factories in `tests/contracts/`, and isolate production builds via `tsconfig.build.json`.
 
 ## Considered Options

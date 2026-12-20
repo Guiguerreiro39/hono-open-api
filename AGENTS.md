@@ -28,11 +28,11 @@ Single-context layout (`GLOSSARY.md` + `docs/adr/` at repo root). See `docs/agen
 
 - **Ports and fallbacks.** Consume `CachePort`, `RateLimiterPort`, `QueuePort`, `PubSubPort`, `StoragePort`, and `MetricsPort` through `PlatformDeps` so zero-dependency `Adapter`s work identically in `development` and `test`.
 
-- **Database and migrations.** Keep Drizzle tables and queries inside `src/infra/db/` (`casing: "snake_case"`, `.returning({ id })`, committed SQL migrations via `pnpm db:generate` and `pnpm db:migrate`).
+- **Database and migrations.** Keep Drizzle PostgreSQL tables and queries inside `src/infra/db/` (`pgTable`, `casing: "snake_case"`, `timestamptz(3)`, `.returning({ id })`, real `db.transaction()`, committed SQL migrations via `pnpm db:generate` and `pnpm db:migrate`, and lazy dev-only PGlite for `:memory:`).
 
 - **File naming and style.** Name source and doc files in `kebab-case` (except `README.md` and root uppercase docs) and keep imports sorted per `eslint.config.mjs`.
 
-- **Behavior-only testing.** Test through `createTestApp(overrides?)` (`:memory:` libSQL + `migrateDatabase`), `testClient(app)`, `app.request`, `container.queue.drain()`, `readSseEvents`, and `tests/contracts/` `Contract Suite`s. Avoid internal `vi.mock()` patching and clean up any temporary `dev.db`, `test.db`, or `.storage/` files.
+- **Behavior-only testing.** Test through `createTestApp(overrides?)` (`:memory:` PGlite + `migrateDatabase`), `testClient(app)`, `app.request`, `container.queue.drain()`, `readSseEvents`, and `tests/contracts/` `Contract Suite`s. Avoid internal `vi.mock()` patching and clean up any temporary `.storage/` files.
 
 - **Verification gates.** Before reporting done, pass `pnpm typecheck`, `pnpm lint`, `pnpm test`, and `pnpm build` (plus `pnpm db:generate && git diff --exit-code src/infra/db/migrations` after schema edits, and `pnpm test:integration` when Compose infra is running).
 
@@ -46,4 +46,4 @@ Single-context layout (`GLOSSARY.md` + `docs/adr/` at repo root). See `docs/agen
 - `GLOSSARY.md`: consult when naming modules, ports, adapters, repositories, or test suites.
 - `docs/architecture.md`: consult when editing middlewares, `Container` lifecycle drains, `Port` to `Adapter` bindings, SSE, storage, or observability.
 - `docs/development.md`: consult when adding environment variables, running Drizzle or Compose workflows, writing SSE clients, scaffolding a `Feature Module`, or cutting a Release.
-- `docs/adr/`: consult before changing architectural boundaries, HTTP conventions, DB portability, auth, Redis, queues, observability, SSE, storage, shutdown, testing, CI/Docker, or the Release pipeline (`ADR-0001` through `ADR-0013`).
+- `docs/adr/`: consult before changing architectural boundaries, HTTP conventions, PostgreSQL/PGlite persistence, auth, Redis, queues, observability, SSE, storage, shutdown, testing, CI/Docker, or the Release pipeline (`ADR-0001` through `ADR-0014`).
