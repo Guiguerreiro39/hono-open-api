@@ -47,3 +47,7 @@ _Avoid_: Deploy, build, npm publish
 **Release PR**:
 The pull request that proposes the next Release and waits for a human to merge it.
 _Avoid_: Version bump, release commit, changeset
+
+**Coding Standards**:
+The human-judgement backend engineering checklist in `CODING_STANDARDS.md` covering invariants automated linters cannot enforce—persisted-JSON schema evolution, bounded concurrency cancellation, reservation symmetry, optimistic async job predicates, and metric reconciliation—used during code review and adversarial audits.
+_Avoid_: Style guide, lint rules, formatting rules
