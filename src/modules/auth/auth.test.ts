@@ -5,7 +5,10 @@ import path from "node:path";
 import { hc } from "hono/client";
 
 import { afterEach, describe, expect, it } from "vitest";
+import { createApp } from "@/app";
 import { AUTH_SECURITY } from "@/core/openapi";
+import { parseEnv } from "@/env";
+import { createAuthAdapter } from "@/infra/auth";
 import { session as sessionTable, verification as verificationTable } from "@/infra/db/schema";
 import { authPruneExpiredJob } from "@/modules/auth/auth.jobs";
 import { createTestApp } from "../../../tests/helpers/test-app";
@@ -333,6 +336,37 @@ describe("auth module, better auth endpoints, and scalar docs", () => {
     // Non-/reference routes retain default secureHeaders without cdn.jsdelivr.net CSP
     const healthRes = await ctx.app.request("/health");
     expect(healthRes.headers.get("content-security-policy")).toBeNull();
+  });
+
+  it("hides Better Auth OpenAPI schema and omits Auth source from Scalar /reference in production", async () => {
+    const ctx = await createTestApp({ APP_NAME: "Prod Docs Starter" });
+    cleanups.push(ctx.cleanup);
+
+    const prodEnv = parseEnv({
+      NODE_ENV: "production",
+      APP_NAME: "Prod Docs Starter",
+      DATABASE_URL: ":memory:",
+      REDIS_URL: "redis://localhost:6379",
+      CORS_ORIGINS: "https://app.example.com",
+      BETTER_AUTH_URL: "https://api.example.com",
+      BETTER_AUTH_SECRET: "a-very-long-and-secure-production-secret-32chars",
+      S3_BUCKET: "prod-uploads",
+    });
+    const prodAuth = createAuthAdapter(prodEnv, ctx.container.db);
+    const prodApp = createApp({
+      ...ctx.container,
+      env: prodEnv,
+      auth: prodAuth.port,
+    });
+
+    const authDocRes = await prodApp.request("/api/auth/open-api/generate-schema");
+    expect(authDocRes.status).toBe(404);
+
+    const refRes = await prodApp.request("/reference");
+    expect(refRes.status).toBe(200);
+    const html = await refRes.text();
+    expect(html).toContain("/doc");
+    expect(html).not.toContain("/api/auth/open-api/generate-schema");
   });
 
   it("keeps src/modules/auth free of drizzle-orm and infra imports and prunes only expired session and verification rows", async () => {

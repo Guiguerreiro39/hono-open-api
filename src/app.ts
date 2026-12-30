@@ -179,7 +179,9 @@ export function createApp(deps: PlatformDeps & {
           layout: "classic",
           sources: [
             { url: "/doc", title: "API" },
-            { url: "/api/auth/open-api/generate-schema", title: "Auth" },
+            ...(deps.env.NODE_ENV !== "production"
+              ? [{ url: "/api/auth/open-api/generate-schema", title: "Auth" }]
+              : []),
           ],
         }),
       )

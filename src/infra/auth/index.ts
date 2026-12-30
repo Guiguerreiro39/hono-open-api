@@ -30,6 +30,24 @@ const roles = {
   }),
 };
 
+export const DISABLED_AUTH_PATHS = [
+  "/sign-in/social",
+  "/callback/:id",
+  "/link-social",
+  "/unlink-account",
+  "/get-access-token",
+  "/refresh-token",
+  "/account-info",
+  "/send-verification-email",
+  "/verify-email",
+  "/request-password-reset",
+  "/reset-password",
+  "/reset-password/:token",
+  "/change-email",
+  "/delete-user",
+  "/delete-user/callback",
+] as const;
+
 export function createBetterAuth(
   env: Pick<Env, "APP_NAME" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "CORS_ORIGINS" | "NODE_ENV">,
   db: AppDatabase,
@@ -53,6 +71,7 @@ export function createBetterAuth(
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
     trustedOrigins,
+    disabledPaths: [...DISABLED_AUTH_PATHS],
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,
@@ -84,9 +103,9 @@ export function createBetterAuth(
         roles,
       }),
       bearer(),
-      openAPI({
-        disableDefaultReference: true,
-      }),
+      ...(env.NODE_ENV !== "production"
+        ? [openAPI({ disableDefaultReference: true })]
+        : []),
     ],
   });
 }
