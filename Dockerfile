@@ -14,7 +14,7 @@ RUN pnpm build
 
 FROM base AS prod-deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN CI=true pnpm install --prod --frozen-lockfile
+RUN CI=true pnpm install --prod --frozen-lockfile --ignore-scripts
 
 FROM node:24-slim AS runtime
 WORKDIR /app
