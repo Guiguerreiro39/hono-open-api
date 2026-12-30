@@ -6,15 +6,26 @@ import { createProcessLifecycle, drainWorkerQueue } from "@/core/lifecycle";
 function createTestProcessTarget() {
   const emitter = new EventEmitter();
   const exit = vi.fn();
+  const off = vi.fn((event: string, listener: (...args: any[]) => void) => emitter.off(event, listener));
   return {
     emitter,
     exit,
+    off,
     target: {
       on: (event: string, listener: (...args: any[]) => void) => emitter.on(event, listener),
-      off: (event: string, listener: (...args: any[]) => void) => emitter.off(event, listener),
+      off,
       exit,
     },
   };
+}
+
+function expectDetachedOnce(proc: ReturnType<typeof createTestProcessTarget>) {
+  expect(proc.off).toHaveBeenCalledTimes(4);
+  for (const event of ["SIGINT", "SIGTERM", "uncaughtException", "unhandledRejection"] as const) {
+    const callsForEvent = proc.off.mock.calls.filter(([name]) => name === event);
+    expect(callsForEvent).toHaveLength(1);
+    expect(proc.emitter.listenerCount(event)).toBe(0);
+  }
 }
 
 function createTestLogger() {
@@ -195,5 +206,156 @@ describe("process lifecycle helper (src/core/lifecycle.ts)", () => {
     await drainPromise;
     expect(forceClose).toHaveBeenCalledTimes(1);
     expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("exits once and detaches each listener once when SIGTERM, SIGINT, unhandledRejection, and timeout race with late onShutdown resolution", async () => {
+    vi.useFakeTimers();
+    const proc = createTestProcessTarget();
+    const logger = createTestLogger();
+    let resolveDrain!: () => void;
+    const onTimeout = vi.fn();
+
+    createProcessLifecycle({
+      name: "api",
+      logger,
+      shutdownTimeoutMs: 100,
+      processTarget: proc.target,
+      onShutdown: () => new Promise<void>((resolve) => {
+        resolveDrain = resolve;
+      }),
+      onTimeout,
+    });
+
+    proc.emitter.emit("SIGTERM", "SIGTERM");
+    proc.emitter.emit("SIGINT", "SIGINT");
+    proc.emitter.emit("unhandledRejection", new Error("late rejection"));
+    await vi.advanceTimersByTimeAsync(200);
+    resolveDrain();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(proc.exit).toHaveBeenCalledTimes(1);
+    expect(proc.exit).toHaveBeenCalledWith(1);
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(logger.fatal).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+    expectDetachedOnce(proc);
+  });
+
+  it("does not exit twice or log post-exit errors when onShutdown rejects after forced second-signal exit", async () => {
+    const proc = createTestProcessTarget();
+    const logger = createTestLogger();
+    let rejectDrain!: (err: unknown) => void;
+
+    const lifecycle = createProcessLifecycle({
+      name: "api",
+      logger,
+      shutdownTimeoutMs: 5000,
+      processTarget: proc.target,
+      onShutdown: () => new Promise<void>((_resolve, reject) => {
+        rejectDrain = reject;
+      }),
+    });
+
+    const drain = lifecycle.shutdown("SIGTERM");
+    const second = lifecycle.shutdown("SIGINT");
+    rejectDrain(new Error("drain failed after forced exit"));
+    await Promise.all([drain, second]);
+
+    expect(proc.exit).toHaveBeenCalledTimes(1);
+    expect(proc.exit).toHaveBeenCalledWith(1);
+    expect(logger.error).not.toHaveBeenCalled();
+    expectDetachedOnce(proc);
+  });
+
+  it("does not exit twice or log escalation failure when onTimeout rejects after unhandledRejection exits", async () => {
+    vi.useFakeTimers();
+    const proc = createTestProcessTarget();
+    const logger = createTestLogger();
+    let rejectTimeout!: (err: unknown) => void;
+
+    createProcessLifecycle({
+      name: "api",
+      logger,
+      shutdownTimeoutMs: 100,
+      processTarget: proc.target,
+      onShutdown: () => new Promise(() => {}),
+      onTimeout: () => new Promise<void>((_resolve, reject) => {
+        rejectTimeout = reject;
+      }),
+    });
+
+    proc.emitter.emit("SIGTERM", "SIGTERM");
+    await vi.advanceTimersByTimeAsync(100);
+
+    // Timeout has fired and onTimeout is pending; unhandledRejection wins the exit race.
+    proc.emitter.emit("unhandledRejection", new Error("fatal during escalation"));
+    rejectTimeout(new Error("timeout cleanup failed after exit"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(proc.exit).toHaveBeenCalledTimes(1);
+    expect(proc.exit).toHaveBeenCalledWith(1);
+    expect(logger.fatal).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expectDetachedOnce(proc);
+  });
+
+  it("does not exit twice or log cleanup failure when onFatalCleanup rejects after unhandledRejection exits", async () => {
+    const proc = createTestProcessTarget();
+    const logger = createTestLogger();
+    let rejectCleanup!: (err: unknown) => void;
+
+    const lifecycle = createProcessLifecycle({
+      name: "api",
+      logger,
+      shutdownTimeoutMs: 5000,
+      processTarget: proc.target,
+      onShutdown: async () => {},
+      onFatalCleanup: () => new Promise<void>((_resolve, reject) => {
+        rejectCleanup = reject;
+      }),
+    });
+
+    const startupPromise = lifecycle.handleStartupError(new Error("startup boom"));
+    proc.emitter.emit("unhandledRejection", new Error("rejection during startup cleanup"));
+    rejectCleanup(new Error("cleanup failed after exit"));
+    await startupPromise;
+
+    expect(proc.exit).toHaveBeenCalledTimes(1);
+    expect(proc.exit).toHaveBeenCalledWith(1);
+    expect(logger.fatal).toHaveBeenCalledTimes(2);
+    expect(logger.error).not.toHaveBeenCalled();
+    expectDetachedOnce(proc);
+  });
+
+  it("ignores post-exit shutdown, handleStartupError, and duplicate dispose calls", async () => {
+    const proc = createTestProcessTarget();
+    const logger = createTestLogger();
+    const onShutdown = vi.fn(async () => {});
+    const onFatalCleanup = vi.fn(async () => {});
+
+    const lifecycle = createProcessLifecycle({
+      name: "api",
+      logger,
+      shutdownTimeoutMs: 5000,
+      processTarget: proc.target,
+      onShutdown,
+      onFatalCleanup,
+    });
+
+    proc.emitter.emit("uncaughtException", new Error("boom"));
+    await lifecycle.shutdown("SIGTERM");
+    await lifecycle.handleStartupError(new Error("late startup error"));
+    lifecycle.dispose();
+
+    expect(proc.exit).toHaveBeenCalledTimes(1);
+    expect(proc.exit).toHaveBeenCalledWith(1);
+    expect(onShutdown).not.toHaveBeenCalled();
+    expect(onFatalCleanup).not.toHaveBeenCalled();
+    expect(logger.fatal).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+    expectDetachedOnce(proc);
   });
 });
