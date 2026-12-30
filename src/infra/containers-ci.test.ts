@@ -65,7 +65,7 @@ describe("docker packaging", () => {
     expect(dockerfile).toMatch(/^FROM deps AS build$/m);
     expect(dockerfile).toMatch(/^RUN .*pnpm build$/m);
     expect(dockerfile).toMatch(/^FROM base AS prod-deps$/m);
-    expect(dockerfile).toMatch(/^RUN .*pnpm install --prod --frozen-lockfile$/m);
+    expect(dockerfile).toMatch(/^RUN .*pnpm install --prod --frozen-lockfile --ignore-scripts$/m);
     expect(dockerfile).toMatch(/^FROM node:24-slim AS runtime$/m);
     expect(dockerfile).toMatch(/^ENV NODE_ENV=production$/m);
     expect(dockerfile).not.toContain("/data");
