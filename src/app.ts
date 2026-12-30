@@ -1,4 +1,5 @@
-import type { PlatformDeps } from "@/core/types";
+import type { MiddlewareHandler } from "hono";
+import type { AppBindings, PlatformDeps } from "@/core/types";
 import type { FileRepository } from "@/modules/files/files.repository";
 import type { TaskRepository } from "@/modules/tasks/tasks.repository";
 import { $ } from "@hono/zod-openapi";
@@ -25,8 +26,35 @@ import { createTasksModule } from "@/modules/tasks/tasks.index";
 
 const DEFAULT_BODY_LIMIT_BYTES = 1024 * 1024;
 const UPLOAD_BODY_LIMIT_OVERHEAD_BYTES = 64 * 1024;
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-const FILE_DOWNLOAD_PATH_PATTERN = /^\/api\/v1\/files\/[^/]+\/download\/?$/;
+
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const EXTENDED_REQUEST_TIMEOUT_MS = 120_000;
+
+/**
+ * Tier 1 (exempt): long-lived streaming, signed storage, and file download paths
+ * that bypass request timeouts altogether. Multipart uploads (`POST /api/v1/files`)
+ * are also exempt via method-scoped check so `GET /api/v1/files` stays on Tier 3.
+ */
+export const STREAMING_PATH_PATTERNS: readonly RegExp[] = [
+  /^\/_storage(?:\/|$)/,
+  /^\/api\/v1\/tasks\/live\/?$/,
+  /^\/api\/v1\/files\/[^/]+\/download\/?$/,
+];
+
+/**
+ * Tier 2 (extended): extension point for non-streaming routes that legitimately
+ * need more than {@link DEFAULT_REQUEST_TIMEOUT_MS} (e.g., reports, batch jobs,
+ * or LLM operations). Matched paths receive {@link EXTENDED_REQUEST_TIMEOUT_MS}
+ * instead of being exempted from timeouts entirely.
+ */
+export const EXTENDED_TIMEOUT_PATH_PATTERNS: readonly RegExp[] = [];
+
+export interface RequestTimeoutMiddlewareOptions {
+  streamingPathPatterns?: readonly RegExp[];
+  extendedPathPatterns?: readonly RegExp[];
+  defaultTimeoutMs?: number;
+  extendedTimeoutMs?: number;
+}
 
 function isSignedStoragePath(path: string): boolean {
   return path === "/_storage" || path.startsWith("/_storage/");
@@ -49,12 +77,36 @@ function isUploadRateLimitedRequest(method: string, path: string): boolean {
   );
 }
 
-function isTimeoutExemptRequest(method: string, path: string): boolean {
-  return isSignedStoragePath(path)
-    || path === "/api/v1/tasks/live"
-    || path === "/api/v1/tasks/live/"
-    || isMultipartUploadRequest(method, path)
-    || (method.toUpperCase() === "GET" && FILE_DOWNLOAD_PATH_PATTERN.test(path));
+export function createRequestTimeoutMiddleware(
+  options: RequestTimeoutMiddlewareOptions = {},
+): MiddlewareHandler<AppBindings> {
+  const streamingPathPatterns = options.streamingPathPatterns ?? STREAMING_PATH_PATTERNS;
+  const extendedPathPatterns = options.extendedPathPatterns ?? EXTENDED_TIMEOUT_PATH_PATTERNS;
+  const defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const extendedTimeoutMs = options.extendedTimeoutMs ?? EXTENDED_REQUEST_TIMEOUT_MS;
+
+  const extendedTimeout = timeout(
+    extendedTimeoutMs,
+    () => new HTTPException(408, { message: "Extended request timeout" }),
+  );
+  const defaultTimeout = timeout(
+    defaultTimeoutMs,
+    () => new HTTPException(408, { message: "Request timeout" }),
+  );
+
+  return async (c, next) => {
+    const { method, path } = c.req;
+    if (
+      isMultipartUploadRequest(method, path)
+      || streamingPathPatterns.some(pattern => pattern.test(path))
+    ) {
+      return next();
+    }
+    if (extendedPathPatterns.some(pattern => pattern.test(path))) {
+      return extendedTimeout(c, next);
+    }
+    return defaultTimeout(c, next);
+  };
 }
 
 const defaultBodyLimit = bodyLimit({
@@ -63,11 +115,6 @@ const defaultBodyLimit = bodyLimit({
     throw new PayloadTooLargeError("Request body exceeds 1 MB limit");
   },
 });
-
-const defaultTimeout = timeout(
-  DEFAULT_REQUEST_TIMEOUT_MS,
-  () => new HTTPException(408, { message: "Request timeout" }),
-);
 
 const defaultSecureHeaders = secureHeaders();
 const referenceSecureHeaders = secureHeaders({
@@ -114,12 +161,7 @@ export function createApp(deps: PlatformDeps & {
         }
         return defaultBodyLimit(c, next);
       })
-      .use("*", async (c, next) => {
-        if (isTimeoutExemptRequest(c.req.method, c.req.path)) {
-          return next();
-        }
-        return defaultTimeout(c, next);
-      }),
+      .use("*", createRequestTimeoutMiddleware()),
   )
     .notFound(notFoundHandler)
     .onError(createErrorHandler(deps.logger));
