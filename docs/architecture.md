@@ -38,7 +38,7 @@ Process lifecycle and shutdown (`src/core/lifecycle.ts`) follow a strict sequent
 5. `cors({ origin: deps.env.CORS_ORIGINS, credentials: true })`.
 6. `secureHeaders`: applies default Hono security headers globally, and switches to a dedicated Scalar CSP policy on `/reference` allowing `https://cdn.jsdelivr.net`, `https://fonts.googleapis.com`, `https://fonts.gstatic.com`, and `'unsafe-inline'`.
 7. `bodyLimit`: enforces a `1 MB` limit globally, expands to `STORAGE_MAX_FILE_SIZE_BYTES + 64 KB` on `POST /api/v1/files`, and bypasses `/_storage/*`.
-8. `timeout`: enforces a `30s` request timeout globally, exempting `/_storage/*`, `GET /api/v1/tasks/live`, `POST /api/v1/files`, and `GET /api/v1/files/{id}/download`.
+8. `timeout`: applies 3-tier request timeouts — exempting `/_storage/*`, `GET /api/v1/tasks/live`, `POST /api/v1/files`, and `GET /api/v1/files/{id}/download`; applying a `120s` extended tier to `EXTENDED_TIMEOUT_PATH_PATTERNS` (empty by default); and enforcing a `30s` default timeout everywhere else.
 
 Route-group rate limiters (`src/core/rate-limit.ts`, [ADR-0005](./adr/0005-redis-caching-and-rate-limiting.md)) sit on `/api/auth/*` and `/api/v1/*`:
 
@@ -75,7 +75,7 @@ Database clients (`src/infra/db/client.ts`, [ADR-0014](./adr/0014-postgresql-17-
 Better Auth (`admin`, `bearer`, `openAPI({ disableDefaultReference: true })`, `experimental: { joins: true }`) is wrapped behind `AuthPort` in `src/infra/auth/index.ts` ([ADR-0004](./adr/0004-auth-rbac-and-user-api.md)). Stateless `cookieCache` and Better Auth's internal `rateLimit` are disabled so bans and role updates take effect immediately and `RateLimiterPort` enforces uniform limits.
 
 - `/api/auth/*` forwards `c.req.raw` directly to `deps.auth.handler(...)`.
-- `/reference` configures Scalar with `sources: [{ url: "/doc", title: "API" }, { url: "/api/auth/open-api/generate-schema", title: "Auth" }]`.
+- `/reference` configures Scalar with `sources: [{ url: "/doc", title: "API" }, { url: "/api/auth/open-api/generate-schema", title: "Auth" }]` (omitting the Auth schema source when `NODE_ENV=production`).
 - `src/modules/auth/` exposes `GET /api/v1/me` and `PATCH /api/v1/me` (`name`, `image` via `AuthPort.updateProfile`).
 - `src/core/auth/middlewares.ts` exports `requireAuth` (`401` unauthenticated, `403` when `user.banned` is true), `requireRole`, and `requirePermission`.
 - `src/core/auth/permissions.ts` defines `RBAC_STATEMENTS` and `ROLE_STATEMENTS` (`user`, `admin`), including `:any` bypass actions (`task: ["create", "read", "read:any", "update", "update:any", "delete", "delete:any"]`, `file: ["create", "read", "read:any", "delete", "delete:any"]`). Non-privileged callers attempting cross-user `?scope=all` or `?userId=` queries receive `403`, and foreign item IDs return `404` to prevent resource enumeration.

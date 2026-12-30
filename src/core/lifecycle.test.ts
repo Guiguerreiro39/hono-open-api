@@ -156,7 +156,7 @@ describe("process lifecycle helper (src/core/lifecycle.ts)", () => {
     const logger1 = createTestLogger();
     const onShutdown1 = vi.fn(async () => {});
 
-    createProcessLifecycle({
+    const lifecycle1 = createProcessLifecycle({
       name: "api",
       logger: logger1,
       shutdownTimeoutMs: 5000,
@@ -165,6 +165,7 @@ describe("process lifecycle helper (src/core/lifecycle.ts)", () => {
     });
 
     proc1.emitter.emit("uncaughtException", new Error("boom"));
+    expect(lifecycle1.isShuttingDown()).toBe(true);
     expect(logger1.fatal).toHaveBeenCalledTimes(1);
     expect(onShutdown1).not.toHaveBeenCalled();
     expect(proc1.exit).toHaveBeenCalledWith(1);
@@ -173,7 +174,7 @@ describe("process lifecycle helper (src/core/lifecycle.ts)", () => {
     const logger2 = createTestLogger();
     const onShutdown2 = vi.fn(async () => {});
 
-    createProcessLifecycle({
+    const lifecycle2 = createProcessLifecycle({
       name: "worker",
       logger: logger2,
       shutdownTimeoutMs: 5000,
@@ -182,6 +183,7 @@ describe("process lifecycle helper (src/core/lifecycle.ts)", () => {
     });
 
     proc2.emitter.emit("unhandledRejection", new Error("rejected"));
+    expect(lifecycle2.isShuttingDown()).toBe(true);
     expect(logger2.fatal).toHaveBeenCalledTimes(1);
     expect(onShutdown2).not.toHaveBeenCalled();
     expect(proc2.exit).toHaveBeenCalledWith(1);

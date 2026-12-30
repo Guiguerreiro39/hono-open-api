@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   accessSync,
   constants,
@@ -10,6 +10,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -102,18 +103,34 @@ describe("repo hygiene", () => {
       expect(lstatSync(detachedNodeModules).isSymbolicLink()).toBe(true);
       expect(readlinkSync(detachedNodeModules)).toBe(rootNodeModules);
 
-      // add existing branch with explicit slug
+      // add existing branch with explicit slug warns that [base] is ignored
       git("branch", "feat/existing", "HEAD");
-      execFileSync(scriptPath, ["add", "feat/existing", "HEAD", "existing-copy"], {
+      const existingAdd = spawnSync(scriptPath, ["add", "feat/existing", "HEAD", "existing-copy"], {
         cwd: tempRepo,
-        stdio: "pipe",
+        encoding: "utf8",
       });
+      expect(existingAdd.status).toBe(0);
+      expect(existingAdd.stderr).toContain("ignoring base");
       const existingCopyWt = path.join(tempRepo, ".worktrees", "existing-copy");
       expect(existsSync(existingCopyWt)).toBe(true);
       expect(
         execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: existingCopyWt, encoding: "utf8" }).trim(),
       ).toBe("feat/existing");
       expect(lstatSync(path.join(existingCopyWt, "node_modules")).isSymbolicLink()).toBe(true);
+
+      // rm refuses to delete an unregistered directory or its node_modules symlink
+      const fakeWt = path.join(tempRepo, ".worktrees", "not-a-worktree");
+      mkdirSync(fakeWt, { recursive: true });
+      const fakeNodeModules = path.join(fakeWt, "node_modules");
+      symlinkSync(rootNodeModules, fakeNodeModules);
+      const fakeRm = spawnSync(scriptPath, ["rm", "not-a-worktree"], {
+        cwd: tempRepo,
+        encoding: "utf8",
+      });
+      expect(fakeRm.status).not.toBe(0);
+      expect(existsSync(fakeWt)).toBe(true);
+      expect(lstatSync(fakeNodeModules).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(fakeNodeModules)).toBe(rootNodeModules);
 
       // rm removes worktrees cleanly while preserving root node_modules
       execFileSync(scriptPath, ["rm", "feat-demo", "spike-1", "existing-copy"], {

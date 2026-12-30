@@ -117,6 +117,7 @@ export function createProcessLifecycle(options: ProcessLifecycleOptions): Proces
       return;
     }
     exited = true;
+    shuttingDown = true;
     dispose();
     processTarget.exit(code);
   }
@@ -133,6 +134,9 @@ export function createProcessLifecycle(options: ProcessLifecycleOptions): Proces
 
     shuttingDown = true;
     logger.info({ service: name, signal }, "Process shutting down");
+    if (exited) {
+      return shutdownPromise ?? Promise.resolve();
+    }
 
     let timedOut = false;
     forceTimer = setTimeout(() => {

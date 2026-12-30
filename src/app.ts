@@ -30,15 +30,19 @@ const UPLOAD_BODY_LIMIT_OVERHEAD_BYTES = 64 * 1024;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const EXTENDED_REQUEST_TIMEOUT_MS = 120_000;
 
+const SIGNED_STORAGE_PATH_PATTERN = /^\/_storage(?:\/|$)/;
+const FILE_DOWNLOAD_PATH_PATTERN = /^\/api\/v1\/files\/[^/]+\/download\/?$/;
+
 /**
  * Tier 1 (exempt): long-lived streaming, signed storage, and file download paths
- * that bypass request timeouts altogether. Multipart uploads (`POST /api/v1/files`)
- * are also exempt via method-scoped check so `GET /api/v1/files` stays on Tier 3.
+ * that bypass request timeouts altogether. File downloads (`GET /api/v1/files/:id/download`)
+ * and multipart uploads (`POST /api/v1/files`) are method-scoped so non-`GET` downloads
+ * and `GET /api/v1/files` stay on Tier 3.
  */
 export const STREAMING_PATH_PATTERNS: readonly RegExp[] = [
-  /^\/_storage(?:\/|$)/,
+  SIGNED_STORAGE_PATH_PATTERN,
   /^\/api\/v1\/tasks\/live\/?$/,
-  /^\/api\/v1\/files\/[^/]+\/download\/?$/,
+  FILE_DOWNLOAD_PATH_PATTERN,
 ];
 
 /**
@@ -57,7 +61,7 @@ export interface RequestTimeoutMiddlewareOptions {
 }
 
 function isSignedStoragePath(path: string): boolean {
-  return path === "/_storage" || path.startsWith("/_storage/");
+  return SIGNED_STORAGE_PATH_PATTERN.test(path);
 }
 
 function isMultipartUploadRequest(method: string, path: string): boolean {
@@ -96,10 +100,11 @@ export function createRequestTimeoutMiddleware(
 
   return async (c, next) => {
     const { method, path } = c.req;
-    if (
-      isMultipartUploadRequest(method, path)
-      || streamingPathPatterns.some(pattern => pattern.test(path))
-    ) {
+    const isExemptPattern = streamingPathPatterns.some(pattern =>
+      pattern.test(path)
+      && (pattern !== FILE_DOWNLOAD_PATH_PATTERN || method.toUpperCase() === "GET"),
+    );
+    if (isMultipartUploadRequest(method, path) || isExemptPattern) {
       return next();
     }
     if (extendedPathPatterns.some(pattern => pattern.test(path))) {
