@@ -937,6 +937,10 @@ describe("createApp global middleware stack", () => {
     const storagePrefixMismatchPromise = router.request("/_storage-other", {
       headers: { "X-Request-Id": "req-storage-prefix-timeout" },
     });
+    const postDownloadPromise = router.request("/api/v1/files/file-123/download", {
+      method: "POST",
+      headers: { "X-Request-Id": "req-files-download-post-timeout" },
+    });
 
     await vi.advanceTimersByTimeAsync(30_000);
 
@@ -967,6 +971,16 @@ describe("createApp global middleware stack", () => {
         code: "REQUEST_TIMEOUT",
         message: "Request timeout",
         requestId: "req-storage-prefix-timeout",
+      },
+    });
+
+    const postDownloadRes = await postDownloadPromise;
+    expect(postDownloadRes.status).toBe(408);
+    expect(await postDownloadRes.json()).toEqual({
+      error: {
+        code: "REQUEST_TIMEOUT",
+        message: "Request timeout",
+        requestId: "req-files-download-post-timeout",
       },
     });
 

@@ -1,12 +1,11 @@
 const DEFAULT_TIME_ZONE = "UTC";
 
-function isValidTimeZone(timeZone: string): boolean {
+function resolveCanonicalTimeZone(timeZone: string): string | null {
   try {
-    new Intl.DateTimeFormat(undefined, { timeZone }).resolvedOptions();
-    return true;
+    return new Intl.DateTimeFormat(undefined, { timeZone }).resolvedOptions().timeZone;
   }
   catch {
-    return false;
+    return null;
   }
 }
 
@@ -15,13 +14,19 @@ export function normalizeTimeZone(
   fallback = DEFAULT_TIME_ZONE,
 ): string {
   const candidate = input?.trim();
-  if (candidate && isValidTimeZone(candidate)) {
-    return candidate;
+  if (candidate) {
+    const resolved = resolveCanonicalTimeZone(candidate);
+    if (resolved) {
+      return resolved;
+    }
   }
 
   const trimmedFallback = fallback.trim();
-  if (trimmedFallback && isValidTimeZone(trimmedFallback)) {
-    return trimmedFallback;
+  if (trimmedFallback) {
+    const resolvedFallback = resolveCanonicalTimeZone(trimmedFallback);
+    if (resolvedFallback) {
+      return resolvedFallback;
+    }
   }
 
   return DEFAULT_TIME_ZONE;

@@ -158,21 +158,27 @@ describe("better auth adapter", () => {
 
     const disabledEndpoints: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [
       { method: "POST", path: "/api/auth/sign-in/social", body: { provider: "github" } },
+      { method: "GET", path: "/api/auth/callback/github" },
+      { method: "GET", path: "/api/auth/callback/github/" },
+      { method: "GET", path: "/api/auth/callback" },
       { method: "POST", path: "/api/auth/send-verification-email", body: { email: "user@example.com" } },
       { method: "POST", path: "/api/auth/request-password-reset", body: { email: "user@example.com" } },
+      { method: "GET", path: "/api/auth/reset-password/fake-token?callbackURL=https://app.example.com" },
+      { method: "GET", path: "/api/auth/reset-password/fake-token/" },
       { method: "POST", path: "/api/auth/change-email", body: { newEmail: "new@example.com" } },
       { method: "POST", path: "/api/auth/delete-user", body: {} },
     ];
 
     for (const endpoint of disabledEndpoints) {
-      const res = await port.handler(new Request(`https://api.example.com${endpoint.path}`, {
+      const init: RequestInit = {
         method: endpoint.method,
         headers: {
-          "content-type": "application/json",
-          "origin": "https://app.example.com",
+          origin: "https://app.example.com",
+          ...(endpoint.method !== "GET" ? { "content-type": "application/json" } : {}),
         },
-        body: JSON.stringify(endpoint.body ?? {}),
-      }));
+        ...(endpoint.method !== "GET" ? { body: JSON.stringify(endpoint.body ?? {}) } : {}),
+      };
+      const res = await port.handler(new Request(`https://api.example.com${endpoint.path}`, init));
       expect(res.status, `${endpoint.method} ${endpoint.path} should be disabled`).toBe(404);
     }
   });

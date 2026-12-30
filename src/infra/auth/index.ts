@@ -48,6 +48,26 @@ export const DISABLED_AUTH_PATHS = [
   "/delete-user/callback",
 ] as const;
 
+const DISABLED_AUTH_PATH_PREFIXES = DISABLED_AUTH_PATHS
+  .filter(path => path.includes("/:"))
+  .map(path => `/api/auth${path.slice(0, path.indexOf("/:"))}`);
+
+function isDisabledParameterizedAuthPath(req: Request): boolean {
+  let pathname: string;
+  try {
+    pathname = new URL(req.url).pathname;
+  }
+  catch {
+    return false;
+  }
+  const normalized = pathname.length > 1
+    ? pathname.replace(/\/+$/, "")
+    : pathname;
+  return DISABLED_AUTH_PATH_PREFIXES.some(
+    prefix => normalized === prefix || normalized.startsWith(`${prefix}/`),
+  );
+}
+
 export function createBetterAuth(
   env: Pick<Env, "APP_NAME" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "CORS_ORIGINS" | "NODE_ENV">,
   db: AppDatabase,
@@ -213,6 +233,9 @@ export function createAuthAdapter(
     },
 
     handler(req) {
+      if (isDisabledParameterizedAuthPath(req)) {
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      }
       return auth.handler(req);
     },
   };

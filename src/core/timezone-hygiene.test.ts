@@ -95,8 +95,9 @@ function findUnsafeTimeZoneUsages(source: string, fileName = "fixture.ts"): stri
 }
 
 describe("normalizeTimeZone", () => {
-  it("accepts valid IANA timezones", () => {
+  it("accepts valid IANA timezones and returns their canonical identifier", () => {
     expect(normalizeTimeZone("UTC")).toBe("UTC");
+    expect(normalizeTimeZone("utc")).toBe("UTC");
     expect(normalizeTimeZone("America/New_York")).toBe("America/New_York");
     expect(normalizeTimeZone("Europe/Lisbon")).toBe("Europe/Lisbon");
   });

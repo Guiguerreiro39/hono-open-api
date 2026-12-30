@@ -1,14 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
 const commitlintCliPath = require.resolve("@commitlint/cli/cli.js");
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 function runCommitlint(message: string) {
   return spawnSync(process.execPath, [commitlintCliPath], {
     input: message,
-    cwd: process.cwd(),
+    cwd: REPO_ROOT,
     encoding: "utf8",
   });
 }

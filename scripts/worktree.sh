@@ -38,6 +38,47 @@ link_node_modules() {
   fi
 }
 
+check_registered_worktree() {
+  local repo_root="$1"
+  local target="$2"
+  local target_real=""
+  if [ -d "$target" ]; then
+    target_real="$(cd "$target" && pwd -P)"
+  fi
+
+  local line current_wt="" matched=0 locked=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "worktree "*)
+        current_wt="${line#worktree }"
+        if [ "$current_wt" = "$target" ] || { [ -n "$target_real" ] && [ "$current_wt" = "$target_real" ]; }; then
+          matched=1
+        fi
+        ;;
+      locked|locked\ *)
+        if [ "$matched" -eq 1 ]; then
+          locked=1
+        fi
+        ;;
+      "")
+        if [ "$matched" -eq 1 ]; then
+          break
+        fi
+        current_wt=""
+        ;;
+    esac
+  done < <(git -C "$repo_root" worktree list --porcelain)
+
+  if [ "$matched" -ne 1 ]; then
+    echo "Error: '$target' is not a registered git worktree" >&2
+    return 1
+  fi
+  if [ "$locked" -eq 1 ]; then
+    echo "Error: '$target' is a locked git worktree; unlock it before removing" >&2
+    return 1
+  fi
+}
+
 cmd="${1:-}"
 case "$cmd" in
   -h|--help|"")
@@ -75,6 +116,9 @@ case "$cmd" in
     mkdir -p "$worktrees_dir"
     wt_dir="$worktrees_dir/$slug"
     if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
+      if [ "$#" -ge 2 ] && [ -n "${2:-}" ]; then
+        echo "Warning: branch '$branch' already exists; ignoring base '$base'" >&2
+      fi
       git -C "$repo_root" worktree add "$wt_dir" "$branch"
     else
       git -C "$repo_root" worktree add -b "$branch" "$wt_dir" "$base"
@@ -107,6 +151,7 @@ case "$cmd" in
     for slug in "$@"; do
       validate_slug "$slug"
       wt_dir="$worktrees_dir/$slug"
+      check_registered_worktree "$repo_root" "$wt_dir"
       if [ -L "$wt_dir/node_modules" ]; then
         rm -f "$wt_dir/node_modules"
       fi
