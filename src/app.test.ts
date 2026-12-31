@@ -8,7 +8,14 @@ import { hc } from "hono/client";
 import { requestId } from "hono/request-id";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createApp } from "@/app";
+import {
+  createApp,
+  createRequestTimeoutMiddleware,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  EXTENDED_REQUEST_TIMEOUT_MS,
+  EXTENDED_TIMEOUT_PATH_PATTERNS,
+  STREAMING_PATH_PATTERNS,
+} from "@/app";
 import { createErrorHandler } from "@/core/errors";
 import { createRouter } from "@/core/http";
 import { createLogger } from "@/core/logger";
@@ -814,5 +821,232 @@ describe("createApp global middleware stack", () => {
     const downloadRes = await downloadPromise;
     expect(downloadRes.status).toBe(200);
     expect(await downloadRes.text()).toBe("slow");
+  });
+
+  it("bypasses both 30s and 120s timeouts for streaming, storage, upload, and download routes", async () => {
+    vi.useFakeTimers();
+
+    expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(30_000);
+    expect(EXTENDED_REQUEST_TIMEOUT_MS).toBe(120_000);
+    expect(EXTENDED_TIMEOUT_PATH_PATTERNS).toEqual([]);
+    expect(STREAMING_PATH_PATTERNS).toHaveLength(3);
+
+    const router = createRouter()
+      .use("*", requestId())
+      .onError(createErrorHandler())
+      .use("*", createRequestTimeoutMiddleware({
+        // Even if an extended pattern overlaps, Tier 1 streaming/storage exemptions win.
+        extendedPathPatterns: [/^\/api\/v1\//, /^\/_storage/],
+      }))
+      .all("*", async (c) => {
+        await new Promise(resolve => setTimeout(resolve, 125_000));
+        return c.json({ ok: true });
+      });
+
+    const exemptRequests: Array<{ method: string; path: string }> = [
+      { method: "GET", path: "/_storage" },
+      { method: "PUT", path: "/_storage/objects/large.bin" },
+      { method: "GET", path: "/api/v1/tasks/live" },
+      { method: "GET", path: "/api/v1/tasks/live/" },
+      { method: "POST", path: "/api/v1/files" },
+      { method: "POST", path: "/api/v1/files/" },
+      { method: "GET", path: "/api/v1/files/file-123/download" },
+      { method: "GET", path: "/api/v1/files/file-123/download/" },
+    ];
+
+    const promises = exemptRequests.map(({ method, path }) =>
+      router.request(path, { method }),
+    );
+    await vi.advanceTimersByTimeAsync(125_000);
+    const responses = await Promise.all(promises);
+
+    for (const res of responses) {
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+    }
+  });
+
+  it("applies the 120s extended timeout to matched Tier 2 paths without timing out at 30s or 119s", async () => {
+    vi.useFakeTimers();
+
+    const router = createRouter()
+      .use("*", requestId())
+      .onError(createErrorHandler())
+      .use("*", createRequestTimeoutMiddleware({
+        extendedPathPatterns: [/^\/api\/v1\/reports(?:\/|$)/],
+      }))
+      .get("/api/v1/reports/completes", async (c) => {
+        await new Promise(resolve => setTimeout(resolve, 119_000));
+        return c.json({ status: "done" });
+      })
+      .get("/api/v1/reports/hangs", async (c) => {
+        await new Promise(resolve => setTimeout(resolve, 125_000));
+        return c.json({ status: "too-late" });
+      });
+
+    const completesPromise = router.request("/api/v1/reports/completes");
+    const hangsPromise = router.request("/api/v1/reports/hangs", {
+      headers: { "X-Request-Id": "req-ext-timeout" },
+    });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(89_000);
+    const completedRes = await completesPromise;
+    expect(completedRes.status).toBe(200);
+    expect(await completedRes.json()).toEqual({ status: "done" });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const timedOutRes = await hangsPromise;
+    expect(timedOutRes.status).toBe(408);
+    expect(await timedOutRes.json()).toEqual({
+      error: {
+        code: "REQUEST_TIMEOUT",
+        message: "Extended request timeout",
+        requestId: "req-ext-timeout",
+      },
+    });
+  });
+
+  it("keeps standard routes including GET /api/v1/files on the 30s default timeout", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+
+    const env = parseEnv({ NODE_ENV: "test" });
+    const ac = new AbortController();
+    cleanups.push(async () => {
+      ac.abort();
+    });
+
+    const router = createRouter()
+      .use("*", requestId())
+      .onError(createErrorHandler())
+      .use("*", createRequestTimeoutMiddleware({
+        extendedPathPatterns: [/^\/api\/v1\/reports(?:\/|$)/],
+      }))
+      .all("*", async (c) => {
+        await new Promise(resolve => setTimeout(resolve, 35_000));
+        return c.json({ ok: true });
+      });
+
+    const defaultRoutePromise = router.request("/api/v1/tasks", {
+      headers: { "X-Request-Id": "req-default-timeout" },
+    });
+    const listFilesMiddlewarePromise = router.request("/api/v1/files", {
+      method: "GET",
+      headers: { "X-Request-Id": "req-files-list-mw-timeout" },
+    });
+    const storagePrefixMismatchPromise = router.request("/_storage-other", {
+      headers: { "X-Request-Id": "req-storage-prefix-timeout" },
+    });
+    const postDownloadPromise = router.request("/api/v1/files/file-123/download", {
+      method: "POST",
+      headers: { "X-Request-Id": "req-files-download-post-timeout" },
+    });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    const defaultRouteRes = await defaultRoutePromise;
+    expect(defaultRouteRes.status).toBe(408);
+    expect(await defaultRouteRes.json()).toEqual({
+      error: {
+        code: "REQUEST_TIMEOUT",
+        message: "Request timeout",
+        requestId: "req-default-timeout",
+      },
+    });
+
+    const listFilesMiddlewareRes = await listFilesMiddlewarePromise;
+    expect(listFilesMiddlewareRes.status).toBe(408);
+    expect(await listFilesMiddlewareRes.json()).toEqual({
+      error: {
+        code: "REQUEST_TIMEOUT",
+        message: "Request timeout",
+        requestId: "req-files-list-mw-timeout",
+      },
+    });
+
+    const storagePrefixMismatchRes = await storagePrefixMismatchPromise;
+    expect(storagePrefixMismatchRes.status).toBe(408);
+    expect(await storagePrefixMismatchRes.json()).toEqual({
+      error: {
+        code: "REQUEST_TIMEOUT",
+        message: "Request timeout",
+        requestId: "req-storage-prefix-timeout",
+      },
+    });
+
+    const postDownloadRes = await postDownloadPromise;
+    expect(postDownloadRes.status).toBe(408);
+    expect(await postDownloadRes.json()).toEqual({
+      error: {
+        code: "REQUEST_TIMEOUT",
+        message: "Request timeout",
+        requestId: "req-files-download-post-timeout",
+      },
+    });
+
+    const app = createApp({
+      env,
+      logger: createLogger(env),
+      metrics: new NoopMetricsAdapter(),
+      auth: {
+        getSession: async () => ({
+          user: {
+            id: "u-files-list",
+            name: "Files List User",
+            email: "list@example.com",
+            emailVerified: true,
+            image: null,
+            role: "user",
+            banned: false,
+            banReason: null,
+            banExpires: null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+          session: {
+            id: "s-files-list",
+            userId: "u-files-list",
+            token: "tok-files-list",
+            expiresAt: new Date(Date.now() + 60_000),
+            ipAddress: null,
+            userAgent: null,
+            impersonatedBy: null,
+          },
+        }),
+        hasPermission: async () => true,
+        updateProfile: async () => {
+          throw new Error("Not implemented");
+        },
+        pruneExpired: async () => ({ sessionsDeleted: 0, verificationsDeleted: 0 }),
+        handler: async () => new Response("Not implemented", { status: 501 }),
+      },
+      cache: new MemoryCacheAdapter(),
+      rateLimiter: new MemoryRateLimiterAdapter(),
+      queue: new MemoryQueueAdapter({ logger: createLogger(env) }),
+      pubsub: new MemoryPubSubAdapter(),
+      taskRepository: stubTaskRepository,
+      fileRepository: {
+        ...stubFileRepository,
+        list: () => new Promise(() => {}),
+      },
+      checkDb: async () => {},
+      storage: createMemoryStorageAdapter({ signingSecret: env.STORAGE_SIGNING_SECRET }),
+      isShuttingDown: () => false,
+      shutdownSignal: ac.signal,
+    });
+
+    const listResPromise = app.request("/api/v1/files", {
+      headers: { "X-Request-Id": "req-app-files-list-timeout" },
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const listRes = await listResPromise;
+    expect(listRes.status).toBe(408);
+    expect(await listRes.json()).toEqual({
+      error: {
+        code: "REQUEST_TIMEOUT",
+        message: "Request timeout",
+        requestId: "req-app-files-list-timeout",
+      },
+    });
   });
 });

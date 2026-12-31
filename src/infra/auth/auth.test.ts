@@ -131,5 +131,55 @@ describe("better auth adapter", () => {
     // openAPI plugin disables its built-in /api/auth/reference when disableDefaultReference: true
     const defaultRefRes = await port.handler(new Request("http://localhost:9999/api/auth/reference"));
     expect(defaultRefRes.status).toBe(404);
+
+    // openAPI schema endpoint remains enabled outside production
+    const openApiRes = await port.handler(new Request("http://localhost:9999/api/auth/open-api/generate-schema"));
+    expect(openApiRes.status).toBe(200);
+  });
+
+  it("disables openAPI schema in production and blocks unused auth paths via disabledPaths", async () => {
+    const prodEnv = parseEnv({
+      NODE_ENV: "production",
+      DATABASE_URL: ":memory:",
+      REDIS_URL: "redis://localhost:6379",
+      CORS_ORIGINS: "https://app.example.com",
+      BETTER_AUTH_URL: "https://api.example.com",
+      BETTER_AUTH_SECRET: "a-very-long-and-secure-production-secret-32chars",
+      S3_BUCKET: "prod-uploads",
+    });
+    const { db, close } = createDb(prodEnv);
+    cleanups.push(close);
+    await migrateDatabase(db);
+
+    const { port } = createAuthAdapter(prodEnv, db);
+
+    const openApiRes = await port.handler(new Request("https://api.example.com/api/auth/open-api/generate-schema"));
+    expect(openApiRes.status).toBe(404);
+
+    const disabledEndpoints: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [
+      { method: "POST", path: "/api/auth/sign-in/social", body: { provider: "github" } },
+      { method: "GET", path: "/api/auth/callback/github" },
+      { method: "GET", path: "/api/auth/callback/github/" },
+      { method: "GET", path: "/api/auth/callback" },
+      { method: "POST", path: "/api/auth/send-verification-email", body: { email: "user@example.com" } },
+      { method: "POST", path: "/api/auth/request-password-reset", body: { email: "user@example.com" } },
+      { method: "GET", path: "/api/auth/reset-password/fake-token?callbackURL=https://app.example.com" },
+      { method: "GET", path: "/api/auth/reset-password/fake-token/" },
+      { method: "POST", path: "/api/auth/change-email", body: { newEmail: "new@example.com" } },
+      { method: "POST", path: "/api/auth/delete-user", body: {} },
+    ];
+
+    for (const endpoint of disabledEndpoints) {
+      const init: RequestInit = {
+        method: endpoint.method,
+        headers: {
+          origin: "https://app.example.com",
+          ...(endpoint.method !== "GET" ? { "content-type": "application/json" } : {}),
+        },
+        ...(endpoint.method !== "GET" ? { body: JSON.stringify(endpoint.body ?? {}) } : {}),
+      };
+      const res = await port.handler(new Request(`https://api.example.com${endpoint.path}`, init));
+      expect(res.status, `${endpoint.method} ${endpoint.path} should be disabled`).toBe(404);
+    }
   });
 });

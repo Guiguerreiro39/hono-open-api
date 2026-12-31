@@ -55,6 +55,8 @@ export function createProcessLifecycle(options: ProcessLifecycleOptions): Proces
 
   let shuttingDown = false;
   let disposed = false;
+  let listenersDetached = false;
+  let exited = false;
   let forceTimer: ReturnType<typeof setTimeout> | undefined;
   let shutdownPromise: Promise<void> | null = null;
   let startupErrorPromise: Promise<void> | null = null;
@@ -75,16 +77,31 @@ export function createProcessLifecycle(options: ProcessLifecycleOptions): Proces
   };
 
   const onUncaughtException = (err: unknown) => {
+    if (exited) {
+      return;
+    }
     logger.fatal({ service: name, err }, "Uncaught exception; exiting immediately");
-    dispose();
-    processTarget.exit(1);
+    exitOnce(1);
   };
 
   const onUnhandledRejection = (reason: unknown) => {
+    if (exited) {
+      return;
+    }
     logger.fatal({ service: name, err: reason }, "Unhandled promise rejection; exiting immediately");
-    dispose();
-    processTarget.exit(1);
+    exitOnce(1);
   };
+
+  function detachListeners(): void {
+    if (listenersDetached) {
+      return;
+    }
+    listenersDetached = true;
+    processTarget.off("SIGINT", onSigint);
+    processTarget.off("SIGTERM", onSigterm);
+    processTarget.off("uncaughtException", onUncaughtException);
+    processTarget.off("unhandledRejection", onUnhandledRejection);
+  }
 
   function dispose(): void {
     if (disposed) {
@@ -92,25 +109,40 @@ export function createProcessLifecycle(options: ProcessLifecycleOptions): Proces
     }
     disposed = true;
     clearForceTimer();
-    processTarget.off("SIGINT", onSigint);
-    processTarget.off("SIGTERM", onSigterm);
-    processTarget.off("uncaughtException", onUncaughtException);
-    processTarget.off("unhandledRejection", onUnhandledRejection);
+    detachListeners();
+  }
+
+  function exitOnce(code: number): void {
+    if (exited) {
+      return;
+    }
+    exited = true;
+    shuttingDown = true;
+    dispose();
+    processTarget.exit(code);
   }
 
   function shutdown(signal: NodeJS.Signals): Promise<void> {
+    if (exited) {
+      return shutdownPromise ?? Promise.resolve();
+    }
     if (shuttingDown) {
       logger.warn({ service: name, signal }, "Second signal received; forcing immediate exit");
-      dispose();
-      processTarget.exit(1);
+      exitOnce(1);
       return shutdownPromise ?? Promise.resolve();
     }
 
     shuttingDown = true;
     logger.info({ service: name, signal }, "Process shutting down");
+    if (exited) {
+      return shutdownPromise ?? Promise.resolve();
+    }
 
     let timedOut = false;
     forceTimer = setTimeout(() => {
+      if (exited) {
+        return;
+      }
       timedOut = true;
       logger.error(
         { service: name, signal, timeoutMs: shutdownTimeoutMs },
@@ -118,11 +150,12 @@ export function createProcessLifecycle(options: ProcessLifecycleOptions): Proces
       );
       void Promise.resolve(onTimeout?.(signal))
         .catch((err) => {
-          logger.error({ service: name, err }, "Forced shutdown escalation failed");
+          if (!exited) {
+            logger.error({ service: name, err }, "Forced shutdown escalation failed");
+          }
         })
         .finally(() => {
-          dispose();
-          processTarget.exit(1);
+          exitOnce(1);
         });
     }, shutdownTimeoutMs);
     forceTimer.unref?.();
@@ -130,16 +163,14 @@ export function createProcessLifecycle(options: ProcessLifecycleOptions): Proces
     shutdownPromise = (async () => {
       try {
         await onShutdown(signal);
-        if (!timedOut) {
-          dispose();
-          processTarget.exit(0);
+        if (!timedOut && !exited) {
+          exitOnce(0);
         }
       }
       catch (err) {
-        if (!timedOut) {
+        if (!timedOut && !exited) {
           logger.error({ service: name, signal, err }, "Graceful shutdown failed");
-          dispose();
-          processTarget.exit(1);
+          exitOnce(1);
         }
       }
     })();
@@ -151,6 +182,9 @@ export function createProcessLifecycle(options: ProcessLifecycleOptions): Proces
     if (startupErrorPromise) {
       return startupErrorPromise;
     }
+    if (exited) {
+      return Promise.resolve();
+    }
 
     shuttingDown = true;
     startupErrorPromise = (async () => {
@@ -159,10 +193,11 @@ export function createProcessLifecycle(options: ProcessLifecycleOptions): Proces
         await onFatalCleanup?.();
       }
       catch (cleanupErr) {
-        logger.error({ service: name, err: cleanupErr }, "Startup failure cleanup failed");
+        if (!exited) {
+          logger.error({ service: name, err: cleanupErr }, "Startup failure cleanup failed");
+        }
       }
-      dispose();
-      processTarget.exit(1);
+      exitOnce(1);
     })();
 
     return startupErrorPromise;

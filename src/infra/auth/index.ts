@@ -30,6 +30,44 @@ const roles = {
   }),
 };
 
+export const DISABLED_AUTH_PATHS = [
+  "/sign-in/social",
+  "/callback/:id",
+  "/link-social",
+  "/unlink-account",
+  "/get-access-token",
+  "/refresh-token",
+  "/account-info",
+  "/send-verification-email",
+  "/verify-email",
+  "/request-password-reset",
+  "/reset-password",
+  "/reset-password/:token",
+  "/change-email",
+  "/delete-user",
+  "/delete-user/callback",
+] as const;
+
+const DISABLED_AUTH_PATH_PREFIXES = DISABLED_AUTH_PATHS
+  .filter(path => path.includes("/:"))
+  .map(path => `/api/auth${path.slice(0, path.indexOf("/:"))}`);
+
+function isDisabledParameterizedAuthPath(req: Request): boolean {
+  let pathname: string;
+  try {
+    pathname = new URL(req.url).pathname;
+  }
+  catch {
+    return false;
+  }
+  const normalized = pathname.length > 1
+    ? pathname.replace(/\/+$/, "")
+    : pathname;
+  return DISABLED_AUTH_PATH_PREFIXES.some(
+    prefix => normalized === prefix || normalized.startsWith(`${prefix}/`),
+  );
+}
+
 export function createBetterAuth(
   env: Pick<Env, "APP_NAME" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "CORS_ORIGINS" | "NODE_ENV">,
   db: AppDatabase,
@@ -53,6 +91,7 @@ export function createBetterAuth(
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
     trustedOrigins,
+    disabledPaths: [...DISABLED_AUTH_PATHS],
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,
@@ -84,9 +123,9 @@ export function createBetterAuth(
         roles,
       }),
       bearer(),
-      openAPI({
-        disableDefaultReference: true,
-      }),
+      ...(env.NODE_ENV !== "production"
+        ? [openAPI({ disableDefaultReference: true })]
+        : []),
     ],
   });
 }
@@ -194,6 +233,9 @@ export function createAuthAdapter(
     },
 
     handler(req) {
+      if (isDisabledParameterizedAuthPath(req)) {
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      }
       return auth.handler(req);
     },
   };

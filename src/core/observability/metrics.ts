@@ -2,9 +2,9 @@ import type { Context, MiddlewareHandler } from "hono";
 
 import type { MetricsPort } from "@/core/ports/metrics";
 import type { Env } from "@/env";
-import { createHash, timingSafeEqual } from "node:crypto";
 import { matchedRoutes, routePath } from "hono/route";
 
+import { timingSafeEqualString } from "@/core/crypto";
 import { NotFoundError, UnauthorizedError } from "@/core/errors";
 
 const EXCLUDED_PATHS = new Set(["/metrics", "/health", "/ready", "/favicon.ico"]);
@@ -67,12 +67,6 @@ function extractBearerToken(header: string | undefined): string | null {
   return match ? match[1] : null;
 }
 
-function tokensMatch(actual: string, expected: string): boolean {
-  const actualHash = createHash("sha256").update(actual, "utf8").digest();
-  const expectedHash = createHash("sha256").update(expected, "utf8").digest();
-  return timingSafeEqual(actualHash, expectedHash);
-}
-
 export function createMetricsEndpointHandler(deps: {
   env: Pick<Env, "METRICS_ENABLED" | "METRICS_TOKEN">;
   metrics: MetricsPort;
@@ -84,7 +78,7 @@ export function createMetricsEndpointHandler(deps: {
 
     if (deps.env.METRICS_TOKEN !== undefined) {
       const token = extractBearerToken(c.req.header("authorization"));
-      if (!token || !tokensMatch(token, deps.env.METRICS_TOKEN)) {
+      if (!token || !timingSafeEqualString(token, deps.env.METRICS_TOKEN)) {
         throw new UnauthorizedError("Unauthorized");
       }
     }
